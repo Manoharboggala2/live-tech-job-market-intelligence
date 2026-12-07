@@ -106,8 +106,25 @@ class DatabaseManager:
                     self._pool = None
                     logger.info("PostgreSQL connection pool closed.")
 
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        """Yield a pooled PostgreSQL connection, attempting lazy pool recovery if needed."""
+        if self._pool is None:
+            if not self.is_configured:
+                raise DatabaseUnavailableError("Database connection is not configured.")
+            await self.open()
+        if self._pool is None:
+            raise DatabaseUnavailableError("Database connection pool is not initialized.")
 
+        from psycopg import Error as PsycopgError
+        from psycopg_pool import PoolClosed, PoolTimeout
 
+        try:
+            async with self._pool.connection() as conn:
+                yield conn
+        except DatabaseUnavailableError:
+            raise
+        except (PsycopgError, PoolTimeout, PoolClosed, asyncio.TimeoutError, OSError) as exc:
             logger.warning("Database connection error (%s)", type(exc).__name__)
             raise DatabaseUnavailableError(
                 "Database connection is temporarily unavailable."
