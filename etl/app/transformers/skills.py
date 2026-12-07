@@ -393,6 +393,11 @@ _DESCRIPTION_UNAMBIGUOUS_ALIASES: dict[str, str] = {
     "power bi": "Power BI",
     "dbt": "dbt",
     "bash": "Bash",
+    "sap ectr": "SAP ECTR",
+    "sap plm": "SAP PLM",
+    "solidworks": "SOLIDWORKS",
+    "eplan": "EPLAN",
+    "cad desktop": "CAD",
 }
 
 # Also register new canonical skills in _CANONICAL_ALIASES so explicit tags map cleanly.
@@ -427,6 +432,10 @@ _CANONICAL_ALIASES.update(
         "power bi": "Power BI",
         "dbt": "dbt",
         "bash": "Bash",
+        "sap ectr": "SAP ECTR",
+        "sap plm": "SAP PLM",
+        "solidworks": "SOLIDWORKS",
+        "eplan": "EPLAN",
     }
 )
 
@@ -471,6 +480,8 @@ _SPRING_JAVA_RE = re.compile(
     r"\b(?:Java|JVM|Hibernate|Spring\s+(?:MVC|Cloud|Data|Security|Framework)|Maven|Gradle)\b",
     re.IGNORECASE,
 )
+
+_CAD_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9_])CAD(?![A-Za-z0-9_+#])")
 
 _EXCEL_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9_])Excel(?![A-Za-z0-9_])")
 _EXCEL_STRONG_RE = re.compile(
@@ -582,6 +593,10 @@ class TaxonomySkillExtractor:
                 found["excel"] = "Excel"
             elif _EXCEL_CANDIDATE_RE.search(cleaned_text):
                 ambiguous_excluded.append("Excel")
+
+        # 6. Uppercase CAD (never match lowercase prose "cad")
+        if "cad" not in found and _CAD_CANDIDATE_RE.search(cleaned_text):
+            found["cad"] = "CAD"
 
         return list(found.values()), ambiguous_excluded
 

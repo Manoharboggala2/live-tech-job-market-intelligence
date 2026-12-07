@@ -43,6 +43,24 @@ def _extract_role(p: dict[str, Any], categories: dict[str, Any]) -> str:
     return extract_raw_role(p, categories) or "Unknown"
 
 
+def _extract_description(p: dict[str, Any]) -> str | None:
+    """Extract normalized description text, including Lever's structured `lists` sections."""
+    base = clean_text(p.get("descriptionPlain") or p.get("description") or p.get("content"))
+    parts: list[str] = [base] if base else []
+    lists_val = p.get("lists")
+    if isinstance(lists_val, list):
+        for item in lists_val:
+            if not isinstance(item, dict):
+                continue
+            header = clean_text(str(item.get("text") or ""))
+            content = clean_text(str(item.get("content") or ""))
+            section = "\n".join(part for part in (header, content) if part)
+            if section and section != base:
+                parts.append(section)
+    joined = "\n\n".join(parts).strip()
+    return joined or None
+
+
 class JobNormalizer:
     """Converts heterogeneous RawJobRecord payloads into CanonicalJobRecord."""
 
@@ -67,7 +85,7 @@ class JobNormalizer:
             country_hint=p.get("country"),
             city_hint=p.get("city"),
         )
-        description = clean_text(p.get("descriptionPlain") or p.get("description") or p.get("content"))
+        description = _extract_description(p)
 
         raw_skills = p.get("skills") if isinstance(p.get("skills"), list) else p.get("tags")
         explicit_skills = raw_skills if isinstance(raw_skills, list) else []

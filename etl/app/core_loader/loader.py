@@ -57,6 +57,7 @@ class CoreLoader:
         batch_size: int = 250,
         normalize_roles: bool = True,
         include_non_technical: bool = True,
+        skip_same_source_duplicate_hashes: bool = False,
     ) -> CoreLoadReport:
         """Execute staging-to-core mapping and lifecycle updates in dry-run or live mode."""
         if batch_size < 1:
@@ -181,7 +182,7 @@ class CoreLoader:
                     if normalize_roles:
                         role_cls = classify_role(
                             canonical.title,
-                            canonical.technology_role,
+                            canonical.source_role,
                             canonical.description,
                         )
                         canonical.technology_role = role_cls.canonical_role
@@ -286,6 +287,21 @@ class CoreLoader:
                     report.cross_source_duplicate_candidates.append(
                         (stg.source_name, stg.source_job_id, dedup_hash)
                     )
+                    existing_source, existing_source_job_id = existing_hashes[dedup_hash]
+                    if skip_same_source_duplicate_hashes and existing_source == stg.source_name:
+                        report.excluded_records.append(
+                            CoreExclusion(
+                                stg_id=stg.stg_id,
+                                source_name=stg.source_name,
+                                source_job_id=stg.source_job_id,
+                                reason=(
+                                    f"Confirmed same-source duplicate of "
+                                    f"{existing_source}:{existing_source_job_id} "
+                                    f"(dedup_hash={dedup_hash[:12]})"
+                                ),
+                            )
+                        )
+                        continue
                 else:
                     existing_hashes[dedup_hash] = job_key
 

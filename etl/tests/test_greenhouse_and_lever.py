@@ -369,3 +369,33 @@ def test_invalid_allowlist_entries_and_disabled_sources() -> None:
 
     lv_blank = LeverConnector(config=LeverConfig(company_slugs=["", "   "]))
     assert list(lv_blank.fetch_raw_jobs()) == []
+
+
+def test_lever_extracts_skills_from_structured_lists() -> None:
+    from datetime import datetime, timezone
+    from app.models.raw import RawJobRecord
+
+    raw = RawJobRecord(
+        source_name="lever",
+        source_job_id="meesho:risk-1",
+        fetched_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        raw_payload={
+            "id": "risk-1",
+            "text": "AM/M - Risk Analytics - User Lending",
+            "hostedUrl": "https://jobs.lever.co/meesho/risk-1",
+            "descriptionPlain": "Own risk analytics across lending portfolios.",
+            "lists": [
+                {
+                    "text": "What you will do",
+                    "content": "<li>Perform data mining using SQL, Python, and Hive.</li>",
+                },
+                {
+                    "text": "What you will need",
+                    "content": "<li>Degree in Data Science or Statistics.</li>",
+                },
+            ],
+        },
+    )
+    canonical = JobNormalizer().normalize(raw)
+    assert "What you will do" in (canonical.description or "")
+    assert set(canonical.skills) == {"SQL", "Python", "Data Science"}

@@ -79,6 +79,7 @@ _TECH_PATTERNS: tuple[tuple[RoleCategory, re.Pattern[str], str], ...] = (
             r"\b(?:software\s+(?:engineer|developer|architect)|backend\s+(?:engineer|developer)|"
             r"front[\s-]*end\s+(?:engineer|developer)|full[\s-]*stack\s+(?:engineer|developer)|"
             r"web\s+(?:engineer|developer)|mobile\s+(?:engineer|developer)|"
+            r"(?:ai\s+)?automation\s+engineer|"
             r"(?:ios|android|python|java|golang|go|rust|react|node\.?js|\.net|c\+\+)\s+"
             r"(?:engineer|developer)|embedded\s+(?:software|systems)\s+engineer|"
             r"staff\s+engineer|principal\s+engineer|systems\s+engineer|application\s+developer)\b",
@@ -128,6 +129,7 @@ _NON_TECH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(
             r"\b(?:sales\s+(?:executive|manager|director|rep|representative|development|ops|operations)|"
             r"enterprise\s+sales|account\s+(?:executive|manager|director)|"
+            r"(?:business\s+)?category\s+lead|(?:bill\s+payments|issuance)\s+growth|growth\s+lead|"
             r"business\s+development|bdr|sdr|revenue\s+operations|partnerships)\b",
             re.IGNORECASE,
         ),
@@ -164,7 +166,8 @@ _NON_TECH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\b(?:operations\s+(?:manager|director|coordinator|lead|executive|excellence)|"
-            r"betriebsmanager(?:in)?|filialleiter(?:in)?|store\s+manager|branch\s+manager|"
+            r"betriebsmanager(?:in)?|filialleiter(?:in)?|store\s+manager|branch\s+manager|house\s+manager|"
+            r"(?:assistant\s+)?program\s+manager\s*[-–—:]\s*(?:catalog|community|growth|customer\s+experience)|"
             r"office\s+(?:manager|administrator)|administration\s*&\s*secretarial|"
             r"executive\s+assistant|receptionist|facilities|logistics|supply\s+chain|procurement)\b",
             re.IGNORECASE,
@@ -174,9 +177,9 @@ _NON_TECH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\b(?:marketing\s+(?:manager|director|specialist|coordinator)|online[\s-]*marketing|"
-            r"growth\s+marketing|influencer\s+marketing|seo\s*/\s*sem|brand\s+manager|"
-            r"public\s+relations|communications\s+manager|"
-            r"content\s+(?:writer|strategist|manager)|social\s+media|copywriter)\b",
+            r"performance\s+marketing|growth\s+marketing|influencer\s+marketing|seo\s*/\s*sem|brand\s+manager|"
+            r"public\s+relations|communications\s+manager|(?:creative\s+)?illustrator|"
+            r"content\s+(?:writer|strategist|manager|creator)|content\s*-\s*intern|social\s+media|copywriter)\b",
             re.IGNORECASE,
         ),
         "marketing_pr_communications",

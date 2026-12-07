@@ -57,6 +57,11 @@ _COUNTRY_ALIASES: dict[str, tuple[str, str]] = {
     "mexico": ("MX", "Mexico"),
     "nz": ("NZ", "New Zealand"),
     "new zealand": ("NZ", "New Zealand"),
+    "cr": ("CR", "Costa Rica"),
+    "costa rica": ("CR", "Costa Rica"),
+    "kr": ("KR", "South Korea"),
+    "south korea": ("KR", "South Korea"),
+    "republic of korea": ("KR", "South Korea"),
 }
 
 # Unambiguous US states (excludes "CA" when ambiguous with Canada unless paired with US context)
@@ -169,6 +174,7 @@ _KNOWN_CITIES: dict[str, tuple[str, str, str]] = {
     "munich": ("Munich", "DE", "Germany"),
     "hamburg": ("Hamburg", "DE", "Germany"),
     "frankfurt": ("Frankfurt", "DE", "Germany"),
+    "karlsruhe": ("Karlsruhe", "DE", "Germany"),
     "london": ("London", "GB", "United Kingdom"),
     "manchester": ("Manchester", "GB", "United Kingdom"),
     "edinburgh": ("Edinburgh", "GB", "United Kingdom"),
@@ -191,6 +197,7 @@ _KNOWN_CITIES: dict[str, tuple[str, str, str]] = {
     "paris": ("Paris", "FR", "France"),
     "dublin": ("Dublin", "IE", "Ireland"),
     "tokyo": ("Tokyo", "JP", "Japan"),
+    "seoul": ("Seoul", "KR", "South Korea"),
     "sydney": ("Sydney", "AU", "Australia"),
     "melbourne": ("Melbourne", "AU", "Australia"),
     "zurich": ("Zurich", "CH", "Switzerland"),
