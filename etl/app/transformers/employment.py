@@ -9,12 +9,15 @@ _EMPLOYMENT_MAP = {
     "full-time": EmploymentType.FULL_TIME,
     "full time": EmploymentType.FULL_TIME,
     "full_time": EmploymentType.FULL_TIME,
+    "fulltime": EmploymentType.FULL_TIME,
     "permanent": EmploymentType.FULL_TIME,
     "contract": EmploymentType.CONTRACT,
     "contractor": EmploymentType.CONTRACT,
+    "temporary": EmploymentType.CONTRACT,
     "part-time": EmploymentType.PART_TIME,
     "part time": EmploymentType.PART_TIME,
     "part_time": EmploymentType.PART_TIME,
+    "parttime": EmploymentType.PART_TIME,
     "internship": EmploymentType.INTERNSHIP,
     "intern": EmploymentType.INTERNSHIP,
     "freelance": EmploymentType.FREELANCE,
@@ -59,7 +62,11 @@ def normalize_work_mode(
         return WorkMode.ON_SITE
 
     loc = clean_text(location_hint)
-    if loc and "remote" in loc.lower():
-        return WorkMode.REMOTE
+    if loc:
+        lowered_loc = loc.lower()
+        if "remote" in lowered_loc:
+            return WorkMode.REMOTE
+        if "hybrid" in lowered_loc:
+            return WorkMode.HYBRID
 
     return WorkMode.UNKNOWN

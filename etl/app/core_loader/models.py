@@ -159,3 +159,5 @@ class CoreLoadReport:
     xx_country_mappings: int = 0
     remote_jobs_count: int = 0
     salary_parsed_count: int = 0
+    same_source_duplicates_excluded: int = 0
+    cross_source_duplicates_excluded: int = 0

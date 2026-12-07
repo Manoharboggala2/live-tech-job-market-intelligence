@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import time
 from typing import Any, Callable
 
@@ -47,12 +48,16 @@ class PoliteHttpClient:
         client: httpx.Client | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         monotonic_fn: Callable[[], float] = time.monotonic,
+        jitter_ratio: float = 0.0,
+        rand_fn: Callable[[], float] = random.random,
     ) -> None:
         self._max_retries = max_retries
         self._backoff_base = backoff_base_seconds
         self._min_interval = min_request_interval_seconds
         self._sleep = sleep_fn
         self._monotonic = monotonic_fn
+        self._jitter_ratio = max(0.0, min(0.5, jitter_ratio))
+        self._rand = rand_fn
         self._last_request_at: float | None = None
         self._owns_client = client is None
         self._client = client or httpx.Client(
@@ -61,6 +66,12 @@ class PoliteHttpClient:
             follow_redirects=True,
         )
         self._logger = get_etl_logger("etl.http")
+
+    def _apply_jitter(self, delay: float) -> float:
+        if delay <= 0 or self._jitter_ratio <= 0:
+            return delay
+        factor = 1.0 + ((self._rand() * 2.0) - 1.0) * self._jitter_ratio
+        return max(0.0, round(delay * factor, 3))
 
     def __enter__(self) -> PoliteHttpClient:
         return self
@@ -102,7 +113,7 @@ class PoliteHttpClient:
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 if attempt < self._max_retries:
-                    delay = self._backoff_base * (2**attempt)
+                    delay = self._apply_jitter(self._backoff_base * (2**attempt))
                     self._logger.warning(
                         "Transient transport error (%s); retrying in %.2fs",
                         type(exc).__name__,
@@ -119,7 +130,7 @@ class PoliteHttpClient:
                     status_code=response.status_code,
                 )
                 if attempt < self._max_retries:
-                    backoff_delay = self._backoff_base * (2**attempt)
+                    backoff_delay = self._apply_jitter(self._backoff_base * (2**attempt))
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                     delay = max(backoff_delay, retry_after) if retry_after is not None else backoff_delay
                     self._logger.warning(

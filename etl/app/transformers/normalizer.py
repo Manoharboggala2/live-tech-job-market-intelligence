@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 from app.models.canonical import CanonicalJobRecord
@@ -12,6 +13,7 @@ from app.transformers.location import normalize_location
 from app.transformers.salary import (
     normalize_currency,
     normalize_salary_period,
+    parse_ashby_compensation,
     parse_decimal_amount,
     parse_salary_text,
 )
@@ -23,7 +25,35 @@ def _extract_location_string(p: dict[str, Any], categories: dict[str, Any]) -> s
     loc_val = p.get("location")
     if isinstance(loc_val, dict):
         loc_val = loc_val.get("name")
+    if not loc_val and isinstance(p.get("secondaryLocations"), list) and p["secondaryLocations"]:
+        first_sec = p["secondaryLocations"][0]
+        if isinstance(first_sec, dict):
+            loc_val = first_sec.get("location")
     return loc_val or categories.get("location") or p.get("candidate_required_location")
+
+
+def _extract_country_hint(p: dict[str, Any]) -> str | None:
+    country = p.get("country")
+    if country:
+        return str(country)
+    addr = p.get("address")
+    if isinstance(addr, dict):
+        postal = addr.get("postalAddress")
+        if isinstance(postal, dict) and postal.get("addressCountry"):
+            return str(postal["addressCountry"])
+    return None
+
+
+def _extract_city_hint(p: dict[str, Any]) -> str | None:
+    city = p.get("city")
+    if city:
+        return str(city)
+    addr = p.get("address")
+    if isinstance(addr, dict):
+        postal = addr.get("postalAddress")
+        if isinstance(postal, dict) and postal.get("addressLocality"):
+            return str(postal["addressLocality"])
+    return None
 
 
 def extract_raw_role(p: dict[str, Any], categories: dict[str, Any]) -> str | None:
@@ -34,7 +64,7 @@ def extract_raw_role(p: dict[str, Any], categories: dict[str, Any]) -> str | Non
         if isinstance(first_dept, dict):
             role = first_dept.get("name")
     if not role:
-        role = categories.get("team") or categories.get("department")
+        role = categories.get("team") or categories.get("department") or p.get("department") or p.get("team")
     return clean_text(role)
 
 
@@ -43,17 +73,29 @@ def _extract_role(p: dict[str, Any], categories: dict[str, Any]) -> str:
     return extract_raw_role(p, categories) or "Unknown"
 
 
+def _clean_unescaped_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    unescaped = html.unescape(str(value))
+    return clean_text(unescaped)
+
+
 def _extract_description(p: dict[str, Any]) -> str | None:
-    """Extract normalized description text, including Lever's structured `lists` sections."""
-    base = clean_text(p.get("descriptionPlain") or p.get("description") or p.get("content"))
+    """Extract normalized description text, decoding HTML entities and Lever `lists` sections."""
+    base = _clean_unescaped_text(
+        p.get("descriptionPlain")
+        or p.get("description")
+        or p.get("descriptionHtml")
+        or p.get("content")
+    )
     parts: list[str] = [base] if base else []
     lists_val = p.get("lists")
     if isinstance(lists_val, list):
         for item in lists_val:
             if not isinstance(item, dict):
                 continue
-            header = clean_text(str(item.get("text") or ""))
-            content = clean_text(str(item.get("content") or ""))
+            header = _clean_unescaped_text(item.get("text"))
+            content = _clean_unescaped_text(item.get("content"))
             section = "\n".join(part for part in (header, content) if part)
             if section and section != base:
                 parts.append(section)
@@ -74,6 +116,7 @@ class JobNormalizer:
                 p.get("company")
                 or p.get("company_name")
                 or p.get("_board_token")
+                or p.get("_board_name")
                 or p.get("_company_slug")
             )
             or ""
@@ -82,21 +125,28 @@ class JobNormalizer:
         raw_location = _extract_location_string(p, categories)
         loc = normalize_location(
             raw_location=raw_location,
-            country_hint=p.get("country"),
-            city_hint=p.get("city"),
+            country_hint=_extract_country_hint(p),
+            city_hint=_extract_city_hint(p),
         )
         description = _extract_description(p)
 
         raw_skills = p.get("skills") if isinstance(p.get("skills"), list) else p.get("tags")
         explicit_skills = raw_skills if isinstance(raw_skills, list) else []
 
-        raw_emp = p.get("employment_type") or p.get("job_type") or categories.get("commitment")
+        raw_emp = (
+            p.get("employment_type")
+            or p.get("employmentType")
+            or p.get("job_type")
+            or categories.get("commitment")
+        )
         if not raw_emp and isinstance(p.get("job_types"), list) and p["job_types"]:
             raw_emp = p["job_types"][0]
 
         remote_flag: bool | None = None
         if isinstance(p.get("is_remote"), bool):
             remote_flag = p["is_remote"]
+        elif isinstance(p.get("isRemote"), bool):
+            remote_flag = p["isRemote"]
         elif isinstance(p.get("remote"), bool):
             remote_flag = p["remote"]
         elif raw.source_name == "remotive":
@@ -113,6 +163,19 @@ class JobNormalizer:
         parsed_curr = normalize_currency(sal_curr)
         parsed_period = normalize_salary_period(sal_period)
 
+        if parsed_min is None and parsed_max is None and isinstance(p.get("compensation"), dict):
+            should_display = p.get("shouldDisplayCompensationOnJobPostings")
+            ashby_sal = parse_ashby_compensation(
+                p.get("compensation"),
+                should_display=True if should_display is None else bool(should_display),
+            )
+            parsed_min = ashby_sal.salary_min
+            parsed_max = ashby_sal.salary_max
+            if parsed_curr is None:
+                parsed_curr = ashby_sal.salary_currency
+            if parsed_period.value == "unknown":
+                parsed_period = ashby_sal.salary_period
+
         if parsed_min is None and parsed_max is None and isinstance(p.get("salary"), str):
             text_salary = parse_salary_text(p.get("salary"))
             parsed_min = text_salary.salary_min
@@ -125,6 +188,7 @@ class JobNormalizer:
         posted_raw = (
             p.get("posted_date")
             or p.get("publication_date")
+            or p.get("publishedAt")
             or p.get("created_at")
             or p.get("createdAt")
             or p.get("updated_at")
@@ -149,7 +213,7 @@ class JobNormalizer:
             work_mode=normalize_work_mode(
                 p.get("work_mode") or p.get("workplaceType"),
                 remote_flag=remote_flag,
-                location_hint=loc["raw_location"],
+                location_hint=loc["raw_location"] or title,
             ),
             description=description,
             salary_min=parsed_min,
@@ -158,7 +222,11 @@ class JobNormalizer:
             salary_period=parsed_period,
             skills=normalize_skills([str(s) for s in explicit_skills], description),
             job_url=normalize_url(
-                p.get("url") or p.get("job_url") or p.get("absolute_url") or p.get("hostedUrl")
+                p.get("url")
+                or p.get("job_url")
+                or p.get("jobUrl")
+                or p.get("absolute_url")
+                or p.get("hostedUrl")
             ),
             posted_date=normalize_date(posted_raw),
             expiry_date=normalize_date(p.get("expiry_date")),

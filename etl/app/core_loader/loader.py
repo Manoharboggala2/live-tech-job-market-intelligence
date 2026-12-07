@@ -20,7 +20,7 @@ from app.core_loader.models import (
     SourceObservation,
 )
 from app.core_loader.repository import CoreRepository
-from app.deduplication.detector import compute_dedup_hash
+from app.deduplication.detector import compute_dedup_hash, source_priority
 from app.models.enums import RunCompleteness, StagingStatus, WorkMode
 from app.models.raw import RawJobRecord
 from app.transformers.normalizer import JobNormalizer
@@ -58,6 +58,8 @@ class CoreLoader:
         normalize_roles: bool = True,
         include_non_technical: bool = True,
         skip_same_source_duplicate_hashes: bool = False,
+        skip_cross_source_duplicates: bool = False,
+        prefer_ats_precedence: bool = False,
     ) -> CoreLoadReport:
         """Execute staging-to-core mapping and lifecycle updates in dry-run or live mode."""
         if batch_size < 1:
@@ -70,6 +72,11 @@ class CoreLoader:
         )
 
         staging_rows = self._repo.fetch_staging_rows(limit=limit)
+        if prefer_ats_precedence:
+            staging_rows = sorted(
+                staging_rows,
+                key=lambda s: (source_priority(s.source_name), s.stg_id),
+            )
         report.total_staging_scanned = len(staging_rows)
 
         companies_cache = self._repo.fetch_existing_companies()
@@ -289,6 +296,7 @@ class CoreLoader:
                     )
                     existing_source, existing_source_job_id = existing_hashes[dedup_hash]
                     if skip_same_source_duplicate_hashes and existing_source == stg.source_name:
+                        report.same_source_duplicates_excluded += 1
                         report.excluded_records.append(
                             CoreExclusion(
                                 stg_id=stg.stg_id,
@@ -296,6 +304,21 @@ class CoreLoader:
                                 source_job_id=stg.source_job_id,
                                 reason=(
                                     f"Confirmed same-source duplicate of "
+                                    f"{existing_source}:{existing_source_job_id} "
+                                    f"(dedup_hash={dedup_hash[:12]})"
+                                ),
+                            )
+                        )
+                        continue
+                    if skip_cross_source_duplicates and existing_source != stg.source_name:
+                        report.cross_source_duplicates_excluded += 1
+                        report.excluded_records.append(
+                            CoreExclusion(
+                                stg_id=stg.stg_id,
+                                source_name=stg.source_name,
+                                source_job_id=stg.source_job_id,
+                                reason=(
+                                    f"Cross-source duplicate suppressed in favor of "
                                     f"{existing_source}:{existing_source_job_id} "
                                     f"(dedup_hash={dedup_hash[:12]})"
                                 ),

@@ -1,14 +1,14 @@
-"""Arbeitnow public job board API connector."""
+"""Arbeitnow public job board API connector with pagination and ID safety."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 from typing import Any, Iterable
 
 from app.connectors.base import SourceConnector
 from app.connectors.config import ArbeitnowConfig
 from app.connectors.http_client import ConnectorHttpError, PoliteHttpClient
+from app.connectors.id_utils import normalize_source_job_id
 from app.core.logging import get_etl_logger
 from app.models.enums import RunCompleteness
 from app.models.raw import RawJobRecord
@@ -27,6 +27,7 @@ class ArbeitnowConnector(SourceConnector):
         self._config = config or ArbeitnowConfig()
         self._http_client = http_client
         self._logger = get_etl_logger("etl.connectors.arbeitnow")
+        self.last_pages_fetched: int = 0
 
     def _build_params(self, page: int) -> dict[str, Any]:
         params: dict[str, Any] = {"page": page}
@@ -35,6 +36,7 @@ class ArbeitnowConnector(SourceConnector):
         return params
 
     def fetch_raw_jobs(self) -> Iterable[RawJobRecord]:
+        self.last_pages_fetched = 0
         if not self._config.enabled:
             self._logger.info("Arbeitnow connector disabled; skipping")
             return []
@@ -45,15 +47,18 @@ class ArbeitnowConnector(SourceConnector):
             max_retries=self._config.max_retries,
             backoff_base_seconds=self._config.backoff_base_seconds,
             min_request_interval_seconds=self._config.min_request_interval_seconds,
+            jitter_ratio=0.1,
         )
 
         fetched_at = datetime.now(timezone.utc)
         records: list[RawJobRecord] = []
+        seen_ids: set[str] = set()
         was_capped = False
 
         try:
             for page in range(1, self._config.max_pages + 1):
                 payload = client.get_json(self._config.base_url, params=self._build_params(page))
+                self.last_pages_fetched += 1
                 jobs = payload.get("data")
                 if jobs is None:
                     raise ConnectorHttpError("Arbeitnow response missing 'data' key")
@@ -63,16 +68,18 @@ class ArbeitnowConnector(SourceConnector):
                 if not jobs:
                     break
 
+                page_added = 0
                 for item in jobs:
                     if not isinstance(item, dict):
                         continue
                     source_id = item.get("slug") or item.get("url")
                     if source_id is None or str(source_id).strip() == "":
                         continue
-                    source_id_str = str(source_id).strip()
-                    if len(source_id_str) > 100:
-                        digest = hashlib.sha256(source_id_str.encode("utf-8")).hexdigest()[:32]
-                        source_id_str = f"{source_id_str[:67]}-{digest}"
+                    source_id_str = normalize_source_job_id(str(source_id).strip())
+                    if source_id_str in seen_ids:
+                        continue
+                    seen_ids.add(source_id_str)
+                    page_added += 1
                     records.append(
                         RawJobRecord(
                             source_name=self.source_name,
@@ -81,6 +88,9 @@ class ArbeitnowConnector(SourceConnector):
                             fetched_at=fetched_at,
                         )
                     )
+
+                if page_added == 0:
+                    break
 
                 links = payload.get("links")
                 if isinstance(links, dict) and not links.get("next"):
@@ -98,8 +108,9 @@ class ArbeitnowConnector(SourceConnector):
         )
 
         self._logger.info(
-            "Fetched %d raw jobs from Arbeitnow",
+            "Fetched %d raw jobs from Arbeitnow (%d pages)",
             len(records),
+            self.last_pages_fetched,
             extra={"source_name": self.source_name},
         )
         return records

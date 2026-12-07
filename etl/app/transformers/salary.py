@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import re
+from typing import Any
 
 from app.models.enums import SalaryPeriod
 from app.transformers.text import clean_text
@@ -35,16 +36,19 @@ _PERIOD_MAP = {
     "hourly": SalaryPeriod.HOURLY,
     "hr": SalaryPeriod.HOURLY,
     "per hour": SalaryPeriod.HOURLY,
+    "1 hour": SalaryPeriod.HOURLY,
     "month": SalaryPeriod.MONTHLY,
     "monthly": SalaryPeriod.MONTHLY,
     "mo": SalaryPeriod.MONTHLY,
     "per month": SalaryPeriod.MONTHLY,
+    "1 month": SalaryPeriod.MONTHLY,
     "year": SalaryPeriod.ANNUAL,
     "yearly": SalaryPeriod.ANNUAL,
     "annual": SalaryPeriod.ANNUAL,
     "annually": SalaryPeriod.ANNUAL,
     "yr": SalaryPeriod.ANNUAL,
     "per year": SalaryPeriod.ANNUAL,
+    "1 year": SalaryPeriod.ANNUAL,
     "per annum": SalaryPeriod.ANNUAL,
     "annum": SalaryPeriod.ANNUAL,
     "p.a.": SalaryPeriod.ANNUAL,
@@ -91,6 +95,46 @@ def normalize_salary_period(value: str | None) -> SalaryPeriod:
     if not cleaned:
         return SalaryPeriod.UNKNOWN
     return _PERIOD_MAP.get(cleaned.lower(), SalaryPeriod.UNKNOWN)
+
+
+def parse_ashby_compensation(comp: Any, *, should_display: bool = True) -> ParsedSalary:
+    """Extract structured salary range from Ashby `compensation` without fabricating missing values."""
+    if should_display is False or not isinstance(comp, dict):
+        return ParsedSalary()
+
+    candidates: list[dict[str, Any]] = []
+    if isinstance(comp.get("summaryComponents"), list):
+        candidates.extend(c for c in comp["summaryComponents"] if isinstance(c, dict))
+    if not candidates and isinstance(comp.get("compensationTiers"), list):
+        for tier in comp["compensationTiers"]:
+            if isinstance(tier, dict) and isinstance(tier.get("components"), list):
+                candidates.extend(c for c in tier["components"] if isinstance(c, dict))
+                if candidates:
+                    break
+
+    for comp_item in candidates:
+        ctype = str(comp_item.get("compensationType") or "").strip().lower()
+        if ctype != "salary":
+            continue
+        p_min = parse_decimal_amount(comp_item.get("minValue"))
+        p_max = parse_decimal_amount(comp_item.get("maxValue"))
+        if p_min is None and p_max is None:
+            continue
+        return ParsedSalary(
+            salary_min=p_min,
+            salary_max=p_max,
+            salary_currency=normalize_currency(comp_item.get("currencyCode")),
+            salary_period=normalize_salary_period(comp_item.get("interval")),
+            raw_text=clean_text(comp.get("scrapeableCompensationSalarySummary") or comp.get("compensationTierSummary")),
+        )
+
+    summary_text = comp.get("scrapeableCompensationSalarySummary")
+    if isinstance(summary_text, str) and summary_text.strip():
+        parsed = parse_salary_text(summary_text)
+        if parsed.salary_min is not None or parsed.salary_max is not None:
+            return parsed
+
+    return ParsedSalary()
 
 
 @dataclass(frozen=True)

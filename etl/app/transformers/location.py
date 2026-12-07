@@ -62,6 +62,50 @@ _COUNTRY_ALIASES: dict[str, tuple[str, str]] = {
     "kr": ("KR", "South Korea"),
     "south korea": ("KR", "South Korea"),
     "republic of korea": ("KR", "South Korea"),
+    "schweiz": ("CH", "Switzerland"),
+    "suisse": ("CH", "Switzerland"),
+    "nederland": ("NL", "Netherlands"),
+    "holland": ("NL", "Netherlands"),
+    "belgium": ("BE", "Belgium"),
+    "belgien": ("BE", "Belgium"),
+    "belgië": ("BE", "Belgium"),
+    "belgique": ("BE", "Belgium"),
+    "austria": ("AT", "Austria"),
+    "österreich": ("AT", "Austria"),
+    "denmark": ("DK", "Denmark"),
+    "danmark": ("DK", "Denmark"),
+    "norway": ("NO", "Norway"),
+    "finland": ("FI", "Finland"),
+    "italy": ("IT", "Italy"),
+    "italia": ("IT", "Italy"),
+    "romania": ("RO", "Romania"),
+    "serbia": ("RS", "Serbia"),
+    "taiwan": ("TW", "Taiwan"),
+    "china": ("CN", "China"),
+    "qatar": ("QA", "Qatar"),
+    "philippines": ("PH", "Philippines"),
+    "kuwait": ("KW", "Kuwait"),
+    "luxembourg": ("LU", "Luxembourg"),
+    "czech republic": ("CZ", "Czech Republic"),
+    "czechia": ("CZ", "Czech Republic"),
+    "hungary": ("HU", "Hungary"),
+    "greece": ("GR", "Greece"),
+    "turkey": ("TR", "Turkey"),
+    "türkiye": ("TR", "Turkey"),
+    "uae": ("AE", "United Arab Emirates"),
+    "united arab emirates": ("AE", "United Arab Emirates"),
+    "argentina": ("AR", "Argentina"),
+    "colombia": ("CO", "Colombia"),
+    "chile": ("CL", "Chile"),
+    "south africa": ("ZA", "South Africa"),
+    "nigeria": ("NG", "Nigeria"),
+    "egypt": ("EG", "Egypt"),
+    "kenya": ("KE", "Kenya"),
+    "hong kong": ("HK", "Hong Kong"),
+    "vietnam": ("VN", "Vietnam"),
+    "indonesia": ("ID", "Indonesia"),
+    "malaysia": ("MY", "Malaysia"),
+    "thailand": ("TH", "Thailand"),
 }
 
 # Unambiguous US states (excludes "CA" when ambiguous with Canada unless paired with US context)
@@ -85,6 +129,7 @@ _US_STATE_TOKENS: set[str] = {
     "mn",
     "fl",
     "dc",
+    "d.c.",
     "nv",
     "md",
     "tn",
@@ -123,6 +168,7 @@ _REGION_LABELS: dict[str, str] = {
     "europe": "Europe",
     "emea": "EMEA",
     "eu": "Europe",
+    "amer": "Americas",
     "americas": "Americas",
     "latam": "LATAM",
     "north america": "North America",
@@ -145,12 +191,27 @@ _NON_CITY_TOKENS: set[str] = (
         "hybrid",
         "on-site",
         "onsite",
+        "in-office",
+        "in office",
+        "home based",
+        "home-based",
+        "homeoffice",
+        "home office",
         "european timezones",
         "usa timezones",
         "us timezones",
         "uk timezones",
         "timezones",
         "ca",
+        "n/a",
+        "na",
+        "none",
+        "location",
+        "undisclosed",
+        "tbd",
+        "flexible",
+        "multiple locations",
+        "all offices",
     }
 )
 
@@ -159,25 +220,86 @@ _KNOWN_CITIES: dict[str, tuple[str, str, str]] = {
     "new york": ("New York", "US", "United States"),
     "new york city": ("New York", "US", "United States"),
     "nyc": ("New York", "US", "United States"),
+    "brooklyn": ("Brooklyn", "US", "United States"),
     "san francisco": ("San Francisco", "US", "United States"),
+    "san francisco bay area": ("San Francisco", "US", "United States"),
+    "bay area": ("San Francisco", "US", "United States"),
     "seattle": ("Seattle", "US", "United States"),
+    "bellevue": ("Bellevue", "US", "United States"),
+    "redmond": ("Redmond", "US", "United States"),
     "austin": ("Austin", "US", "United States"),
     "boston": ("Boston", "US", "United States"),
     "chicago": ("Chicago", "US", "United States"),
     "los angeles": ("Los Angeles", "US", "United States"),
+    "san diego": ("San Diego", "US", "United States"),
     "san jose": ("San Jose", "US", "United States"),
     "palo alto": ("Palo Alto", "US", "United States"),
+    "menlo park": ("Menlo Park", "US", "United States"),
+    "redwood city": ("Redwood City", "US", "United States"),
+    "sunnyvale": ("Sunnyvale", "US", "United States"),
+    "santa clara": ("Santa Clara", "US", "United States"),
+    "cupertino": ("Cupertino", "US", "United States"),
     "mountain view": ("Mountain View", "US", "United States"),
     "denver": ("Denver", "US", "United States"),
     "atlanta": ("Atlanta", "US", "United States"),
+    "miami": ("Miami", "US", "United States"),
+    "dallas": ("Dallas", "US", "United States"),
+    "houston": ("Houston", "US", "United States"),
+    "phoenix": ("Phoenix", "US", "United States"),
+    "philadelphia": ("Philadelphia", "US", "United States"),
+    "salt lake city": ("Salt Lake City", "US", "United States"),
+    "raleigh": ("Raleigh", "US", "United States"),
+    "washington d.c.": ("Washington, D.C.", "US", "United States"),
+    "washington, d.c.": ("Washington, D.C.", "US", "United States"),
+    "washington dc": ("Washington, D.C.", "US", "United States"),
+    "d.c.": ("Washington, D.C.", "US", "United States"),
     "berlin": ("Berlin", "DE", "Germany"),
     "munich": ("Munich", "DE", "Germany"),
+    "münchen": ("Munich", "DE", "Germany"),
     "hamburg": ("Hamburg", "DE", "Germany"),
     "frankfurt": ("Frankfurt", "DE", "Germany"),
+    "frankfurt am main": ("Frankfurt", "DE", "Germany"),
     "karlsruhe": ("Karlsruhe", "DE", "Germany"),
+    "köln": ("Cologne", "DE", "Germany"),
+    "cologne": ("Cologne", "DE", "Germany"),
+    "düsseldorf": ("Düsseldorf", "DE", "Germany"),
+    "dusseldorf": ("Düsseldorf", "DE", "Germany"),
+    "stuttgart": ("Stuttgart", "DE", "Germany"),
+    "würzburg": ("Würzburg", "DE", "Germany"),
+    "hanover": ("Hanover", "DE", "Germany"),
+    "hannover": ("Hannover", "DE", "Germany"),
+    "dortmund": ("Dortmund", "DE", "Germany"),
+    "essen": ("Essen", "DE", "Germany"),
+    "duisburg": ("Duisburg", "DE", "Germany"),
+    "mannheim": ("Mannheim", "DE", "Germany"),
+    "nürnberg": ("Nuremberg", "DE", "Germany"),
+    "nuremberg": ("Nuremberg", "DE", "Germany"),
+    "leipzig": ("Leipzig", "DE", "Germany"),
+    "dresden": ("Dresden", "DE", "Germany"),
+    "bremen": ("Bremen", "DE", "Germany"),
+    "erlangen": ("Erlangen", "DE", "Germany"),
+    "fürth": ("Fürth", "DE", "Germany"),
+    "mülheim an der ruhr": ("Mülheim an der Ruhr", "DE", "Germany"),
+    "mülheim": ("Mülheim", "DE", "Germany"),
+    "osnabrück": ("Osnabrück", "DE", "Germany"),
+    "bonn": ("Bonn", "DE", "Germany"),
+    "mainz": ("Mainz", "DE", "Germany"),
+    "wiesbaden": ("Wiesbaden", "DE", "Germany"),
+    "bielefeld": ("Bielefeld", "DE", "Germany"),
+    "bochum": ("Bochum", "DE", "Germany"),
+    "augsburg": ("Augsburg", "DE", "Germany"),
+    "freiburg": ("Freiburg", "DE", "Germany"),
+    "heilbronn": ("Heilbronn", "DE", "Germany"),
+    "ulm": ("Ulm", "DE", "Germany"),
+    "regensburg": ("Regensburg", "DE", "Germany"),
+    "ingolstadt": ("Ingolstadt", "DE", "Germany"),
+    "aachen": ("Aachen", "DE", "Germany"),
+    "potsdam": ("Potsdam", "DE", "Germany"),
     "london": ("London", "GB", "United Kingdom"),
     "manchester": ("Manchester", "GB", "United Kingdom"),
     "edinburgh": ("Edinburgh", "GB", "United Kingdom"),
+    "bristol": ("Bristol", "GB", "United Kingdom"),
+    "oxford": ("Oxford", "GB", "United Kingdom"),
     "toronto": ("Toronto", "CA", "Canada"),
     "vancouver": ("Vancouver", "CA", "Canada"),
     "montreal": ("Montreal", "CA", "Canada"),
@@ -194,31 +316,120 @@ _KNOWN_CITIES: dict[str, tuple[str, str, str]] = {
     "new delhi": ("New Delhi", "IN", "India"),
     "kolkata": ("Kolkata", "IN", "India"),
     "amsterdam": ("Amsterdam", "NL", "Netherlands"),
+    "rotterdam": ("Rotterdam", "NL", "Netherlands"),
+    "utrecht": ("Utrecht", "NL", "Netherlands"),
+    "eindhoven": ("Eindhoven", "NL", "Netherlands"),
+    "the hague": ("The Hague", "NL", "Netherlands"),
+    "den haag": ("Den Haag", "NL", "Netherlands"),
+    "schiphol": ("Schiphol", "NL", "Netherlands"),
+    "'s-hertogenbosch": ("'s-Hertogenbosch", "NL", "Netherlands"),
     "paris": ("Paris", "FR", "France"),
+    "lyon": ("Lyon", "FR", "France"),
+    "nantes": ("Nantes", "FR", "France"),
+    "marseille": ("Marseille", "FR", "France"),
+    "bordeaux": ("Bordeaux", "FR", "France"),
+    "toulouse": ("Toulouse", "FR", "France"),
+    "lille": ("Lille", "FR", "France"),
     "dublin": ("Dublin", "IE", "Ireland"),
     "tokyo": ("Tokyo", "JP", "Japan"),
     "seoul": ("Seoul", "KR", "South Korea"),
     "sydney": ("Sydney", "AU", "Australia"),
     "melbourne": ("Melbourne", "AU", "Australia"),
     "zurich": ("Zurich", "CH", "Switzerland"),
+    "zürich": ("Zürich", "CH", "Switzerland"),
+    "geneva": ("Geneva", "CH", "Switzerland"),
+    "genf": ("Geneva", "CH", "Switzerland"),
+    "basel": ("Basel", "CH", "Switzerland"),
+    "lausanne": ("Lausanne", "CH", "Switzerland"),
+    "bern": ("Bern", "CH", "Switzerland"),
+    "zug": ("Zug", "CH", "Switzerland"),
+    "winterthur": ("Winterthur", "CH", "Switzerland"),
+    "vienna": ("Vienna", "AT", "Austria"),
+    "wien": ("Vienna", "AT", "Austria"),
+    "graz": ("Graz", "AT", "Austria"),
+    "linz": ("Linz", "AT", "Austria"),
     "stockholm": ("Stockholm", "SE", "Sweden"),
+    "copenhagen": ("Copenhagen", "DK", "Denmark"),
+    "aarhus": ("Aarhus", "DK", "Denmark"),
+    "oslo": ("Oslo", "NO", "Norway"),
+    "helsinki": ("Helsinki", "FI", "Finland"),
+    "brussels": ("Brussels", "BE", "Belgium"),
+    "antwerp": ("Antwerp", "BE", "Belgium"),
+    "madrid": ("Madrid", "ES", "Spain"),
+    "barcelona": ("Barcelona", "ES", "Spain"),
+    "milan": ("Milan", "IT", "Italy"),
+    "milano": ("Milan", "IT", "Italy"),
+    "rome": ("Rome", "IT", "Italy"),
     "warsaw": ("Warsaw", "PL", "Poland"),
+    "krakow": ("Krakow", "PL", "Poland"),
+    "kraków": ("Krakow", "PL", "Poland"),
+    "wroclaw": ("Wroclaw", "PL", "Poland"),
+    "prague": ("Prague", "CZ", "Czech Republic"),
+    "budapest": ("Budapest", "HU", "Hungary"),
+    "bucharest": ("Bucharest", "RO", "Romania"),
+    "belgrade": ("Belgrade", "RS", "Serbia"),
     "lisbon": ("Lisbon", "PT", "Portugal"),
     "tel aviv": ("Tel Aviv", "IL", "Israel"),
     "singapore": ("Singapore", "SG", "Singapore"),
+    "mexico city": ("Mexico City", "MX", "Mexico"),
+    "ciudad de méxico": ("Mexico City", "MX", "Mexico"),
+    "são paulo": ("São Paulo", "BR", "Brazil"),
+    "sao paulo": ("São Paulo", "BR", "Brazil"),
+    "bogota": ("Bogota", "CO", "Colombia"),
+    "buenos aires": ("Buenos Aires", "AR", "Argentina"),
+    "taipei": ("Taipei", "TW", "Taiwan"),
+    "beijing": ("Beijing", "CN", "China"),
+    "shanghai": ("Shanghai", "CN", "China"),
+    "manila": ("Manila", "PH", "Philippines"),
+    "doha": ("Doha", "QA", "Qatar"),
+    "kuwait city": ("Kuwait City", "KW", "Kuwait"),
+    "dubai": ("Dubai", "AE", "United Arab Emirates"),
 }
 
 _MODE_PREFIX_RE = re.compile(
-    r"^\s*(?:remote|hybrid|on[\s-]*site)\s*(?:[-–—:,/|]+|\bin\b)\s*", re.IGNORECASE
+    r"^\s*(?:remote|hybrid|on[\s-]*site|in[\s-]*office|home[\s-]*based|home[\s-]*office)\s*(?:[-–—:,/|]+|\bin\b)\s*",
+    re.IGNORECASE,
 )
-_PAREN_MODE_RE = re.compile(r"\((?:remote|hybrid|on[\s-]*site|wfh)\)", re.IGNORECASE)
+_MODE_EDGE_RE = re.compile(
+    r"^(?:remote|hybrid|on[\s-]*site|in[\s-]*office|home[\s-]*based|home[\s-]*office)\s+|"
+    r"\s*(?:[-–—]+\s*)?(?:remote|hybrid|hq|office)\s*$",
+    re.IGNORECASE,
+)
+_PAREN_MODE_RE = re.compile(
+    r"\((?:remote|hybrid|on[\s-]*site|in[\s-]*office|home[\s-]*based|home[\s-]*office|wfh)\)",
+    re.IGNORECASE,
+)
+
+
+def _strip_edge_modes(token: str) -> str:
+    prev = None
+    cur = token.strip()
+    while prev != cur:
+        prev = cur
+        cur = _MODE_EDGE_RE.sub("", cur).strip()
+        # Strip outer parentheses around a single remaining sub-token like "(U.S.)" -> "U.S."
+        if len(cur) >= 3 and cur.startswith("(") and cur.endswith(")"):
+            cur = cur[1:-1].strip()
+    return cur
 
 
 def _split_tokens(raw: str) -> list[str]:
     cleaned = _PAREN_MODE_RE.sub("", raw)
     stripped = _MODE_PREFIX_RE.sub("", cleaned).strip()
     # Split on commas, slashes, pipes, or spaced dashes ("India - Bengaluru", "Remote — US")
-    parts = [p.strip() for p in re.split(r"[,/|]+|\s+[-–—]\s+", stripped) if p.strip()]
+    parts: list[str] = []
+    for raw_part in re.split(r"[,/|]+|\s+[-–—]\s+", stripped):
+        part = _strip_edge_modes(raw_part)
+        if not part:
+            continue
+        parts.append(part)
+        # Also expose trailing country word in space-separated pairs like "Tokyo Japan" or "Remote Switzerland"
+        words = part.split()
+        if len(words) == 2 and part.lower() not in _KNOWN_CITIES and part.lower() not in _COUNTRY_ALIASES:
+            if words[1].lower() in _COUNTRY_ALIASES:
+                parts.extend([words[0], words[1]])
+            elif words[0].lower() in _COUNTRY_ALIASES and words[1].lower() in {"remote", "hybrid", "hq", "office"}:
+                parts.append(words[0])
     return parts
 
 
@@ -299,6 +510,9 @@ def _normalize_single_branch(
     }
 
 
+_MULTI_BRANCH_SPLIT_RE = re.compile(r"\s*[;|]+\s*|(?<!,)\s+\bor\b\s+", re.IGNORECASE)
+
+
 def normalize_location(
     raw_location: str | None,
     country_hint: str | None = None,
@@ -306,10 +520,10 @@ def normalize_location(
 ) -> dict[str, str | None]:
     """Normalize location text (including multi-office strings) without guessing countries."""
     cleaned_raw = clean_text(raw_location)
-    if not cleaned_raw or (";" not in cleaned_raw and "|" not in cleaned_raw):
+    if not cleaned_raw or not _MULTI_BRANCH_SPLIT_RE.search(cleaned_raw):
         return _normalize_single_branch(cleaned_raw, country_hint=country_hint, city_hint=city_hint)
 
-    branches = [b.strip() for b in re.split(r"[;|]+", cleaned_raw) if b.strip()]
+    branches = [b.strip() for b in _MULTI_BRANCH_SPLIT_RE.split(cleaned_raw) if b.strip()]
     resolved = [
         _normalize_single_branch(b, country_hint=country_hint, city_hint=city_hint)
         for b in branches

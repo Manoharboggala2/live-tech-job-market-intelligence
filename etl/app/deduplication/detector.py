@@ -1,20 +1,71 @@
-"""Source-level uniqueness and cross-source candidate deduplication."""
+"""Source-level uniqueness, canonical dedup hash normalization, and ATS source precedence."""
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
+import hashlib
+import re
 
 from app.models.canonical import CanonicalJobRecord
 
+_SOURCE_PRECEDENCE: dict[str, int] = {
+    "greenhouse": 1,
+    "lever": 1,
+    "ashby": 1,
+    "smartrecruiters": 1,
+    "remotive": 2,
+    "arbeitnow": 2,
+    "adzuna": 3,
+}
+
+_CITY_ALIASES: dict[str, str] = {
+    "bangalore": "bengaluru",
+    "münchen": "munich",
+    "muenchen": "munich",
+    "köln": "cologne",
+    "koeln": "cologne",
+    "frankfurt am main": "frankfurt",
+}
+
+_GENDER_TAG_RE = re.compile(r"\(\s*(?:m/w/d|w/m/d|m/f/d|f/m/d|all genders)\s*\)", re.IGNORECASE)
+_TRAILING_WORKMODE_RE = re.compile(
+    r"\s*(?:\(|\[|\-|\|)\s*(?:remote|hybrid|on[- ]?site)\s*(?:\)|\])?\s*$",
+    re.IGNORECASE,
+)
+_MULTI_SPACE_RE = re.compile(r"\s+")
+
+
+def source_priority(source_name: str) -> int:
+    """Lower rank wins precedence (1 = direct ATS board, 2 = public aggregator)."""
+    return _SOURCE_PRECEDENCE.get(source_name.strip().lower(), 99)
+
+
+def is_ats_source(source_name: str) -> bool:
+    return source_priority(source_name) == 1
+
+
+def normalize_dedup_title(title: str) -> str:
+    """Normalize minor gender/remote suffix formatting before computing semantic hash."""
+    cleaned = _GENDER_TAG_RE.sub("", title.strip().lower())
+    cleaned = _TRAILING_WORKMODE_RE.sub("", cleaned)
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip(" -|")
+    return cleaned or title.strip().lower()
+
+
+def normalize_dedup_city(city: str | None) -> str:
+    if not city:
+        return ""
+    cleaned = _MULTI_SPACE_RE.sub(" ", city.strip().lower())
+    return _CITY_ALIASES.get(cleaned, cleaned)
+
 
 def compute_dedup_hash(record: CanonicalJobRecord) -> str:
-    """Compute a deterministic SHA-256 candidate hash from title, normalized company, and location."""
+    """Compute deterministic SHA-256 hash from normalized title, company, country, and city."""
     parts = [
-        record.title.strip().lower(),
+        normalize_dedup_title(record.title),
         record.company_normalized_name.strip().lower(),
         record.country_code.strip().upper(),
-        (record.city or "").strip().lower(),
+        normalize_dedup_city(record.city),
     ]
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
