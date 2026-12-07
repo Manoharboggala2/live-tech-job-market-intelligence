@@ -1,0 +1,105 @@
+"""Arbeitnow public job board API connector."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+from typing import Any, Iterable
+
+from app.connectors.base import SourceConnector
+from app.connectors.config import ArbeitnowConfig
+from app.connectors.http_client import ConnectorHttpError, PoliteHttpClient
+from app.core.logging import get_etl_logger
+from app.models.enums import RunCompleteness
+from app.models.raw import RawJobRecord
+
+
+class ArbeitnowConnector(SourceConnector):
+    """Fetches job postings from Arbeitnow's official public JSON API with page limits."""
+
+    source_name = "arbeitnow"
+
+    def __init__(
+        self,
+        config: ArbeitnowConfig | None = None,
+        http_client: PoliteHttpClient | None = None,
+    ) -> None:
+        self._config = config or ArbeitnowConfig()
+        self._http_client = http_client
+        self._logger = get_etl_logger("etl.connectors.arbeitnow")
+
+    def _build_params(self, page: int) -> dict[str, Any]:
+        params: dict[str, Any] = {"page": page}
+        if self._config.visa_sponsorship is not None:
+            params["visa_sponsorship"] = str(self._config.visa_sponsorship).lower()
+        return params
+
+    def fetch_raw_jobs(self) -> Iterable[RawJobRecord]:
+        if not self._config.enabled:
+            self._logger.info("Arbeitnow connector disabled; skipping")
+            return []
+
+        owns_client = self._http_client is None
+        client = self._http_client or PoliteHttpClient(
+            timeout_seconds=self._config.timeout_seconds,
+            max_retries=self._config.max_retries,
+            backoff_base_seconds=self._config.backoff_base_seconds,
+            min_request_interval_seconds=self._config.min_request_interval_seconds,
+        )
+
+        fetched_at = datetime.now(timezone.utc)
+        records: list[RawJobRecord] = []
+        was_capped = False
+
+        try:
+            for page in range(1, self._config.max_pages + 1):
+                payload = client.get_json(self._config.base_url, params=self._build_params(page))
+                jobs = payload.get("data")
+                if jobs is None:
+                    raise ConnectorHttpError("Arbeitnow response missing 'data' key")
+                if not isinstance(jobs, list):
+                    raise ConnectorHttpError("Arbeitnow 'data' field must be a list")
+
+                if not jobs:
+                    break
+
+                for item in jobs:
+                    if not isinstance(item, dict):
+                        continue
+                    source_id = item.get("slug") or item.get("url")
+                    if source_id is None or str(source_id).strip() == "":
+                        continue
+                    source_id_str = str(source_id).strip()
+                    if len(source_id_str) > 100:
+                        digest = hashlib.sha256(source_id_str.encode("utf-8")).hexdigest()[:32]
+                        source_id_str = f"{source_id_str[:67]}-{digest}"
+                    records.append(
+                        RawJobRecord(
+                            source_name=self.source_name,
+                            source_job_id=source_id_str,
+                            raw_payload=item,
+                            fetched_at=fetched_at,
+                        )
+                    )
+
+                links = payload.get("links")
+                if isinstance(links, dict) and not links.get("next"):
+                    break
+                if page == self._config.max_pages and isinstance(links, dict) and links.get("next"):
+                    was_capped = True
+        finally:
+            if owns_client:
+                client.close()
+
+        self.last_fetch_completeness = (
+            RunCompleteness.CAPPED
+            if was_capped
+            else (RunCompleteness.EMPTY if not records else RunCompleteness.COMPLETE)
+        )
+
+        self._logger.info(
+            "Fetched %d raw jobs from Arbeitnow",
+            len(records),
+            extra={"source_name": self.source_name},
+        )
+        return records

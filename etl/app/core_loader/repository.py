@@ -1,0 +1,628 @@
+"""Core repository abstractions for read-only dry-run and transactional writes."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any
+
+from app.core_loader.models import (
+    ExistingCompany,
+    ExistingJobState,
+    ExistingLocation,
+    ExistingSkill,
+    StagingRowInput,
+)
+
+
+class CoreRepository(ABC):
+    """Data-access contract for reading staging/core state and writing core entities."""
+
+    @abstractmethod
+    def fetch_staging_rows(self, limit: int | None = None) -> list[StagingRowInput]:
+        """Fetch staging rows ordered by stg_id."""
+
+    @abstractmethod
+    def fetch_existing_companies(self) -> dict[str, ExistingCompany]:
+        """Return existing companies keyed by normalized_name."""
+
+    @abstractmethod
+    def fetch_existing_locations(
+        self,
+    ) -> dict[tuple[str | None, str | None, str | None, str | None, str], ExistingLocation]:
+        """Return existing locations keyed by (country_code, country_name, city, region, classification)."""
+
+    @abstractmethod
+    def fetch_existing_skills(self) -> dict[str, ExistingSkill]:
+        """Return existing skills keyed by lowercase skill name."""
+
+    @abstractmethod
+    def fetch_existing_job_keys(self) -> set[tuple[str, str]]:
+        """Return existing (source_name, source_job_id) pairs in job_postings."""
+
+    @abstractmethod
+    def fetch_existing_dedup_hashes(self) -> dict[str, tuple[str, str]]:
+        """Return existing dedup_hash -> (source_name, source_job_id) in job_postings."""
+
+    @abstractmethod
+    def supports_job_url_column(self) -> bool:
+        """Return True if `job_postings.job_url` exists in the target schema."""
+
+    @abstractmethod
+    def insert_company(self, name: str, normalized_name: str, website_url: str | None = None) -> int:
+        """Insert a company and return its company_id."""
+
+    @abstractmethod
+    def insert_location(
+        self,
+        raw_location: str | None,
+        country_code: str | None,
+        country_name: str | None,
+        city: str | None,
+        region: str | None,
+        classification: str,
+    ) -> int:
+        """Insert a location and return its location_id."""
+
+    @abstractmethod
+    def insert_skill(self, name: str, category: str | None = None) -> int:
+        """Insert a canonical skill and return its skill_id."""
+
+    @abstractmethod
+    def insert_job_posting(self, payload: dict[str, Any]) -> int:
+        """Insert a canonical job posting and return its job_id."""
+
+    @abstractmethod
+    def insert_job_skill(self, job_id: int, skill_id: int, confidence: Decimal) -> None:
+        """Insert a job_skills association."""
+
+    def insert_job_postings_batch(
+        self, payloads: list[dict[str, Any]], *, batch_size: int = 250
+    ) -> dict[tuple[str, str], int]:
+        """Batch-insert job postings and return (source_name, source_job_id) -> job_id."""
+        result: dict[tuple[str, str], int] = {}
+        for payload in payloads:
+            key = (payload["source_name"], payload["source_job_id"])
+            result[key] = self.insert_job_posting(payload)
+        return result
+
+    def insert_job_skills_bulk(
+        self, rows: list[tuple[int, int, Decimal]], *, batch_size: int = 1000
+    ) -> None:
+        """Batch-insert (job_id, skill_id, confidence) associations."""
+        for job_id, skill_id, confidence in rows:
+            self.insert_job_skill(job_id, skill_id, confidence)
+
+    @abstractmethod
+    def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
+        """Return (source_name, source_job_id) -> ExistingJobState for lifecycle tracking."""
+
+    @abstractmethod
+    def refresh_job_observations_batch(
+        self, updates: list[tuple[int, datetime, bool]]
+    ) -> None:
+        """Batch-update (job_id, last_seen_at, reactivate) for re-observed jobs."""
+
+    @abstractmethod
+    def expire_jobs_batch(self, job_ids: list[int]) -> int:
+        """Batch-deactivate active jobs by job_id (is_active = FALSE) and return updated count."""
+
+
+class InMemoryCoreRepository(CoreRepository):
+    """In-memory repository for deterministic offline unit tests."""
+
+    def __init__(
+        self,
+        staging_rows: list[StagingRowInput] | None = None,
+        *,
+        supports_job_url: bool = False,
+    ) -> None:
+        self.staging_rows = staging_rows or []
+        self._supports_job_url = supports_job_url
+        self.companies: dict[str, ExistingCompany] = {}
+        self.locations: dict[tuple[str | None, str | None, str | None, str | None, str], ExistingLocation] = {}
+        self.skills: dict[str, ExistingSkill] = {}
+        self.job_postings: dict[tuple[str, str], dict[str, Any]] = {}
+        self.job_skills: set[tuple[int, int]] = set()
+        self._seq = {"company": 0, "location": 0, "skill": 0, "job": 0}
+
+    def fetch_staging_rows(self, limit: int | None = None) -> list[StagingRowInput]:
+        rows = sorted(self.staging_rows, key=lambda r: r.stg_id)
+        return rows[:limit] if limit is not None else rows
+
+    def fetch_existing_companies(self) -> dict[str, ExistingCompany]:
+        return dict(self.companies)
+
+    def fetch_existing_locations(
+        self,
+    ) -> dict[tuple[str | None, str | None, str | None, str | None, str], ExistingLocation]:
+        return dict(self.locations)
+
+    def fetch_existing_skills(self) -> dict[str, ExistingSkill]:
+        return dict(self.skills)
+
+    def fetch_existing_job_keys(self) -> set[tuple[str, str]]:
+        return set(self.job_postings.keys())
+
+    def fetch_existing_dedup_hashes(self) -> dict[str, tuple[str, str]]:
+        return {
+            v["dedup_hash"]: k
+            for k, v in self.job_postings.items()
+            if v.get("dedup_hash")
+        }
+
+    def supports_job_url_column(self) -> bool:
+        return self._supports_job_url
+
+    def insert_company(self, name: str, normalized_name: str, website_url: str | None = None) -> int:
+        self._seq["company"] += 1
+        cid = self._seq["company"]
+        self.companies[normalized_name] = ExistingCompany(cid, name, normalized_name)
+        return cid
+
+    def insert_location(
+        self,
+        raw_location: str | None,
+        country_code: str | None,
+        country_name: str | None,
+        city: str | None,
+        region: str | None,
+        classification: str,
+    ) -> int:
+        self._seq["location"] += 1
+        lid = self._seq["location"]
+        key = (country_code, country_name, city, region, classification)
+        self.locations[key] = ExistingLocation(lid, country_code, country_name, city, region, classification)
+        return lid
+
+    def insert_skill(self, name: str, category: str | None = None) -> int:
+        max_existing = max((s.skill_id for s in self.skills.values()), default=0)
+        self._seq["skill"] = max(self._seq["skill"], max_existing) + 1
+        sid = self._seq["skill"]
+        self.skills[name.lower()] = ExistingSkill(sid, name, category)
+        return sid
+
+    def insert_job_posting(self, payload: dict[str, Any]) -> int:
+        self._seq["job"] += 1
+        jid = self._seq["job"]
+        key = (payload["source_name"], payload["source_job_id"])
+        self.job_postings[key] = {
+            "last_seen_at": payload.get("last_seen_at") or datetime.now(timezone.utc),
+            "is_active": payload.get("is_active", True),
+            **payload,
+            "job_id": jid,
+        }
+        return jid
+
+    def insert_job_skill(self, job_id: int, skill_id: int, confidence: Decimal) -> None:
+        self.job_skills.add((job_id, skill_id))
+
+    def insert_job_postings_batch(
+        self, payloads: list[dict[str, Any]], *, batch_size: int = 250
+    ) -> dict[tuple[str, str], int]:
+        result: dict[tuple[str, str], int] = {}
+        for i in range(0, len(payloads), max(1, batch_size)):
+            for payload in payloads[i : i + max(1, batch_size)]:
+                key = (payload["source_name"], payload["source_job_id"])
+                if key in self.job_postings:
+                    result[key] = self.job_postings[key]["job_id"]
+                else:
+                    result[key] = self.insert_job_posting(payload)
+        return result
+
+    def insert_job_skills_bulk(
+        self, rows: list[tuple[int, int, Decimal]], *, batch_size: int = 1000
+    ) -> None:
+        for i in range(0, len(rows), max(1, batch_size)):
+            for job_id, skill_id, _conf in rows[i : i + max(1, batch_size)]:
+                self.job_skills.add((job_id, skill_id))
+
+    def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
+        states: dict[tuple[str, str], ExistingJobState] = {}
+        for key, v in self.job_postings.items():
+            states[key] = ExistingJobState(
+                job_id=v["job_id"],
+                source_name=key[0],
+                source_job_id=key[1],
+                last_seen_at=v.get("last_seen_at") or datetime.now(timezone.utc),
+                is_active=bool(v.get("is_active", True)),
+                dedup_hash=v.get("dedup_hash"),
+            )
+        return states
+
+    def refresh_job_observations_batch(
+        self, updates: list[tuple[int, datetime, bool]]
+    ) -> None:
+        by_id = {v["job_id"]: v for v in self.job_postings.values()}
+        for job_id, seen_at, reactivate in updates:
+            row = by_id.get(job_id)
+            if row is None:
+                continue
+            prev_seen = row.get("last_seen_at")
+            if prev_seen is None or seen_at > prev_seen:
+                row["last_seen_at"] = seen_at
+            if reactivate:
+                row["is_active"] = True
+
+    def expire_jobs_batch(self, job_ids: list[int]) -> int:
+        if not job_ids:
+            return 0
+        target = set(job_ids)
+        updated = 0
+        for row in self.job_postings.values():
+            if row["job_id"] in target and row.get("is_active", True):
+                row["is_active"] = False
+                updated += 1
+        return updated
+
+
+class PsycopgCoreRepository(CoreRepository):
+    """PostgreSQL CoreRepository using psycopg3 (supports read-only dry-run and transactional writes)."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+        self._supports_job_url_cached: bool | None = None
+
+    def fetch_staging_rows(self, limit: int | None = None) -> list[StagingRowInput]:
+        sql = (
+            "SELECT stg_id, source_name, source_job_id, raw_payload, fetched_at, status "
+            "FROM stg_job_postings ORDER BY stg_id"
+        )
+        params: tuple[Any, ...] = ()
+        if limit is not None:
+            sql += " LIMIT %s"
+            params = (limit,)
+        with self._conn.cursor() as cur:
+            cur.execute(sql, params)
+            return [
+                StagingRowInput(
+                    stg_id=r[0],
+                    source_name=r[1],
+                    source_job_id=r[2],
+                    raw_payload=r[3],
+                    fetched_at=r[4],
+                    status=r[5],
+                )
+                for r in cur.fetchall()
+            ]
+
+    def fetch_existing_companies(self) -> dict[str, ExistingCompany]:
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT company_id, name, normalized_name FROM companies")
+            return {
+                r[2]: ExistingCompany(company_id=r[0], name=r[1], normalized_name=r[2])
+                for r in cur.fetchall()
+            }
+
+    def fetch_existing_locations(
+        self,
+    ) -> dict[tuple[str | None, str | None, str | None, str | None, str], ExistingLocation]:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT location_id, country_code, country_name, city, region, classification FROM locations"
+            )
+            result: dict[tuple[str | None, str | None, str | None, str | None, str], ExistingLocation] = {}
+            for lid, cc, cn, city, reg, cls in cur.fetchall():
+                cc_clean = cc.strip() if isinstance(cc, str) else cc
+                result[(cc_clean, cn, city, reg, cls)] = ExistingLocation(
+                    lid, cc_clean, cn, city, reg, cls
+                )
+            return result
+
+    def fetch_existing_skills(self) -> dict[str, ExistingSkill]:
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT skill_id, name, category FROM skills")
+            return {
+                r[1].lower(): ExistingSkill(skill_id=r[0], name=r[1], category=r[2])
+                for r in cur.fetchall()
+            }
+
+    def fetch_existing_job_keys(self) -> set[tuple[str, str]]:
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT source_name, source_job_id FROM job_postings")
+            return {(r[0], r[1]) for r in cur.fetchall()}
+
+    def fetch_existing_dedup_hashes(self) -> dict[str, tuple[str, str]]:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT dedup_hash, source_name, source_job_id FROM job_postings "
+                "WHERE dedup_hash IS NOT NULL"
+            )
+            return {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+
+    def supports_job_url_column(self) -> bool:
+        if self._supports_job_url_cached is not None:
+            return self._supports_job_url_cached
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM information_schema.columns "
+                "  WHERE table_schema = 'public' AND table_name = 'job_postings' AND column_name = 'job_url'"
+                ")"
+            )
+            self._supports_job_url_cached = bool(cur.fetchone()[0])
+            return self._supports_job_url_cached
+
+    def insert_company(self, name: str, normalized_name: str, website_url: str | None = None) -> int:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO companies (name, normalized_name, website_url) "
+                "VALUES (%s, %s, %s) "
+                "ON CONFLICT (normalized_name) DO UPDATE SET name = companies.name "
+                "RETURNING company_id",
+                (name[:200], normalized_name[:200], website_url),
+            )
+            return cur.fetchone()[0]
+
+    def insert_location(
+        self,
+        raw_location: str | None,
+        country_code: str | None,
+        country_name: str | None,
+        city: str | None,
+        region: str | None,
+        classification: str,
+    ) -> int:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO locations (raw_location, country_code, country_name, city, region, classification) "
+                "VALUES (%s, %s, %s, %s, %s, %s) RETURNING location_id",
+                (
+                    raw_location[:400] if raw_location else None,
+                    country_code,
+                    country_name[:100] if country_name else None,
+                    city[:100] if city else None,
+                    region[:100] if region else None,
+                    classification,
+                ),
+            )
+            return cur.fetchone()[0]
+
+    def insert_skill(self, name: str, category: str | None = None) -> int:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO skills (name, category) VALUES (%s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET name = skills.name RETURNING skill_id",
+                (name[:100], category),
+            )
+            return cur.fetchone()[0]
+
+    def insert_job_posting(self, payload: dict[str, Any]) -> int:
+        include_url = "job_url" in payload and self.supports_job_url_column()
+        with self._conn.cursor() as cur:
+            if include_url:
+                cur.execute(
+                    """
+                    INSERT INTO job_postings (
+                        source_name, source_job_id, dedup_hash, title, description,
+                        company_id, location_id, technology_role, employment_type,
+                        work_mode, posted_date, salary_min, salary_max,
+                        salary_currency, salary_period, job_url
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (source_name, source_job_id) DO NOTHING
+                    RETURNING job_id
+                    """,
+                    (
+                        payload["source_name"],
+                        payload["source_job_id"],
+                        payload["dedup_hash"],
+                        payload["title"][:300],
+                        payload["description"],
+                        payload["company_id"],
+                        payload["location_id"],
+                        payload["technology_role"][:100],
+                        payload["employment_type"][:50],
+                        payload["work_mode"],
+                        payload["posted_date"],
+                        payload["salary_min"],
+                        payload["salary_max"],
+                        payload["salary_currency"],
+                        payload["salary_period"],
+                        payload["job_url"],
+                    ),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO job_postings (
+                        source_name, source_job_id, dedup_hash, title, description,
+                        company_id, location_id, technology_role, employment_type,
+                        work_mode, posted_date, salary_min, salary_max,
+                        salary_currency, salary_period
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (source_name, source_job_id) DO NOTHING
+                    RETURNING job_id
+                    """,
+                    (
+                        payload["source_name"],
+                        payload["source_job_id"],
+                        payload["dedup_hash"],
+                        payload["title"][:300],
+                        payload["description"],
+                        payload["company_id"],
+                        payload["location_id"],
+                        payload["technology_role"][:100],
+                        payload["employment_type"][:50],
+                        payload["work_mode"],
+                        payload["posted_date"],
+                        payload["salary_min"],
+                        payload["salary_max"],
+                        payload["salary_currency"],
+                        payload["salary_period"],
+                    ),
+                )
+            row = cur.fetchone()
+            if row is not None:
+                return row[0]
+            cur.execute(
+                "SELECT job_id FROM job_postings WHERE source_name = %s AND source_job_id = %s",
+                (payload["source_name"], payload["source_job_id"]),
+            )
+            return cur.fetchone()[0]
+
+    def insert_job_skill(self, job_id: int, skill_id: int, confidence: Decimal) -> None:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO job_skills (job_id, skill_id, confidence) VALUES (%s, %s, %s) "
+                "ON CONFLICT (job_id, skill_id) DO NOTHING",
+                (job_id, skill_id, confidence),
+            )
+
+    def insert_job_skills_batch(
+        self, job_id: int, skill_ids: list[int], confidence: Decimal
+    ) -> None:
+        if not skill_ids:
+            return
+        self.insert_job_skills_bulk([(job_id, sid, confidence) for sid in skill_ids])
+
+    def insert_job_postings_batch(
+        self, payloads: list[dict[str, Any]], *, batch_size: int = 250
+    ) -> dict[tuple[str, str], int]:
+        if not payloads:
+            return {}
+        chunk_size = max(1, batch_size)
+        has_url_col = self.supports_job_url_column()
+        result: dict[tuple[str, str], int] = {}
+
+        for start in range(0, len(payloads), chunk_size):
+            chunk = payloads[start : start + chunk_size]
+            include_url = has_url_col and all("job_url" in p for p in chunk)
+            if include_url:
+                cols = (
+                    "source_name, source_job_id, dedup_hash, title, description, "
+                    "company_id, location_id, technology_role, employment_type, "
+                    "work_mode, posted_date, salary_min, salary_max, "
+                    "salary_currency, salary_period, job_url"
+                )
+                row_ph = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            else:
+                cols = (
+                    "source_name, source_job_id, dedup_hash, title, description, "
+                    "company_id, location_id, technology_role, employment_type, "
+                    "work_mode, posted_date, salary_min, salary_max, "
+                    "salary_currency, salary_period"
+                )
+                row_ph = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+
+            values_sql = ", ".join([row_ph] * len(chunk))
+            params: list[Any] = []
+            for p in chunk:
+                params.extend(
+                    [
+                        p["source_name"],
+                        p["source_job_id"],
+                        p["dedup_hash"],
+                        p["title"][:300],
+                        p["description"],
+                        p["company_id"],
+                        p["location_id"],
+                        p["technology_role"][:100],
+                        p["employment_type"][:50],
+                        p["work_mode"],
+                        p["posted_date"],
+                        p["salary_min"],
+                        p["salary_max"],
+                        p["salary_currency"],
+                        p["salary_period"],
+                    ]
+                )
+                if include_url:
+                    params.append(p.get("job_url"))
+
+            sql = (
+                f"INSERT INTO job_postings ({cols}) VALUES {values_sql} "
+                "ON CONFLICT (source_name, source_job_id) DO NOTHING "
+                "RETURNING source_name, source_job_id, job_id"
+            )
+            with self._conn.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                for s_name, s_jid, jid in cur.fetchall():
+                    result[(s_name, s_jid)] = jid
+
+                missing = [
+                    (p["source_name"], p["source_job_id"])
+                    for p in chunk
+                    if (p["source_name"], p["source_job_id"]) not in result
+                ]
+                if missing:
+                    pair_ph = ", ".join(["(%s, %s)"] * len(missing))
+                    pair_params = [val for pair in missing for val in pair]
+                    cur.execute(
+                        f"SELECT source_name, source_job_id, job_id FROM job_postings "
+                        f"WHERE (source_name, source_job_id) IN ({pair_ph})",
+                        tuple(pair_params),
+                    )
+                    for s_name, s_jid, jid in cur.fetchall():
+                        result[(s_name, s_jid)] = jid
+        return result
+
+    def insert_job_skills_bulk(
+        self, rows: list[tuple[int, int, Decimal]], *, batch_size: int = 1000
+    ) -> None:
+        if not rows:
+            return
+        chunk_size = max(1, batch_size)
+        for start in range(0, len(rows), chunk_size):
+            chunk = rows[start : start + chunk_size]
+            values_sql = ", ".join(["(%s, %s, %s)"] * len(chunk))
+            params = [val for row in chunk for val in row]
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    f"INSERT INTO job_skills (job_id, skill_id, confidence) VALUES {values_sql} "
+                    "ON CONFLICT (job_id, skill_id) DO NOTHING",
+                    tuple(params),
+                )
+
+    def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT job_id, source_name, source_job_id, last_seen_at, is_active, dedup_hash "
+                "FROM job_postings"
+            )
+            return {
+                (r[1], r[2]): ExistingJobState(
+                    job_id=r[0],
+                    source_name=r[1],
+                    source_job_id=r[2],
+                    last_seen_at=r[3],
+                    is_active=bool(r[4]),
+                    dedup_hash=r[5],
+                )
+                for r in cur.fetchall()
+            }
+
+    def refresh_job_observations_batch(
+        self, updates: list[tuple[int, datetime, bool]], *, batch_size: int = 500
+    ) -> None:
+        if not updates:
+            return
+        chunk_size = max(1, batch_size)
+        with self._conn.cursor() as cur:
+            for start in range(0, len(updates), chunk_size):
+                chunk = updates[start : start + chunk_size]
+                cur.executemany(
+                    "UPDATE job_postings "
+                    "SET last_seen_at = GREATEST(last_seen_at, %s), "
+                    "    is_active = CASE WHEN %s THEN TRUE ELSE is_active END "
+                    "WHERE job_id = %s",
+                    [(seen_at, reactivate, job_id) for job_id, seen_at, reactivate in chunk],
+                )
+
+    def expire_jobs_batch(self, job_ids: list[int], *, batch_size: int = 1000) -> int:
+        if not job_ids:
+            return 0
+        chunk_size = max(1, batch_size)
+        total_updated = 0
+        with self._conn.cursor() as cur:
+            for start in range(0, len(job_ids), chunk_size):
+                chunk = job_ids[start : start + chunk_size]
+                cur.execute(
+                    "UPDATE job_postings SET is_active = FALSE "
+                    "WHERE job_id = ANY(%s) AND is_active = TRUE",
+                    (chunk,),
+                )
+                total_updated += cur.rowcount or 0
+        return total_updated
