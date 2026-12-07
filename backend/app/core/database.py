@@ -41,12 +41,20 @@ class DatabaseManager:
         return self._pool is not None
 
     async def _configure_connection(self, conn: Any) -> None:
-        """Apply conservative per-session query timeout without crashing on restricted proxies."""
+        """Apply conservative per-session query timeout and leave connection IDLE."""
         timeout_ms = int(self._settings.db_statement_timeout_ms)
+        autocommit = getattr(conn, "autocommit", False) is True
         try:
             await conn.execute(f"SET statement_timeout = {timeout_ms}")
+            if not autocommit:
+                await conn.commit()
         except Exception as exc:
             logger.warning("Skipping session statement_timeout setup (%s)", type(exc).__name__)
+            if not autocommit:
+                try:
+                    await conn.rollback()
+                except Exception:
+                    pass
 
     async def open(self) -> None:
         """Initialize and open the async connection pool if DATABASE_URL is configured."""

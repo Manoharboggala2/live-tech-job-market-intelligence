@@ -114,21 +114,66 @@ def test_database_manager_startup_failure_is_non_fatal_and_recovers(monkeypatch)
     assert attempts["count"] == 2
 
 
-def test_configure_connection_applies_statement_timeout_safely() -> None:
+def test_configure_connection_applies_statement_timeout_and_leaves_idle() -> None:
+    from psycopg.pq import TransactionStatus
+
     settings = Settings(_env_file=None, db_statement_timeout_ms=12000)
     manager = DatabaseManager(settings=settings)
 
-    conn_ok = MagicMock()
-    conn_ok.execute = AsyncMock(return_value=None)
-    conn_fail = MagicMock()
-    conn_fail.execute = AsyncMock(side_effect=RuntimeError("unsupported"))
+    class FakePgConn:
+        def __init__(self, initial: TransactionStatus) -> None:
+            self.transaction_status = initial
+
+    class FakeConn:
+        def __init__(self, *, fail_execute: bool = False, autocommit: bool = False) -> None:
+            self.autocommit = autocommit
+            self.fail_execute = fail_execute
+            self.pgconn = FakePgConn(TransactionStatus.IDLE)
+            self.executed: list[str] = []
+            self.committed = 0
+            self.rolled_back = 0
+
+        async def execute(self, sql: str) -> None:
+            self.executed.append(sql)
+            if self.fail_execute:
+                if not self.autocommit:
+                    self.pgconn.transaction_status = TransactionStatus.INERROR
+                raise RuntimeError("unsupported")
+            if not self.autocommit:
+                self.pgconn.transaction_status = TransactionStatus.INTRANS
+
+        async def commit(self) -> None:
+            self.committed += 1
+            self.pgconn.transaction_status = TransactionStatus.IDLE
+
+        async def rollback(self) -> None:
+            self.rolled_back += 1
+            self.pgconn.transaction_status = TransactionStatus.IDLE
+
+    conn_ok = FakeConn()
+    conn_fail = FakeConn(fail_execute=True)
+    conn_autocommit = FakeConn(autocommit=True)
 
     async def _run() -> None:
         await manager._configure_connection(conn_ok)
         await manager._configure_connection(conn_fail)
+        await manager._configure_connection(conn_autocommit)
 
     asyncio.run(_run())
-    conn_ok.execute.assert_awaited_once_with("SET statement_timeout = 12000")
+
+    assert conn_ok.executed == ["SET statement_timeout = 12000"]
+    assert conn_ok.committed == 1
+    assert conn_ok.rolled_back == 0
+    assert conn_ok.pgconn.transaction_status == TransactionStatus.IDLE
+
+    assert conn_fail.committed == 0
+    assert conn_fail.rolled_back == 1
+    assert conn_fail.pgconn.transaction_status == TransactionStatus.IDLE
+
+    assert conn_autocommit.executed == ["SET statement_timeout = 12000"]
+    assert conn_autocommit.committed == 0
+    assert conn_autocommit.rolled_back == 0
+    assert conn_autocommit.pgconn.transaction_status == TransactionStatus.IDLE
 
 
 def test_analytics_route_returns_503_when_pool_uninitialized_and_sets_request_id(monkeypatch) -> None:
