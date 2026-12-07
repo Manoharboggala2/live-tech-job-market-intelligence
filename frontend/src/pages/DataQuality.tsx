@@ -17,7 +17,7 @@ import LoadingState from '../components/common/LoadingState';
 import ErrorState from '../components/common/ErrorState';
 import EmptyState from '../components/common/EmptyState';
 import DataTable from '../components/common/DataTable';
-import { analyticsApi } from '../services/analyticsApi';
+import { analyticsApi, ApiError, isAbortError } from '../services/analyticsApi';
 import type { DataQualityResponse } from '../types/analytics';
 
 function formatPercent(count: number, total: number): string {
@@ -40,12 +40,24 @@ export default function DataQuality() {
 
     analyticsApi
       .getDataQuality(controller.signal)
-      .then((resp) => setData(resp))
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'Failed to load data quality metrics.');
+      .then((resp) => {
+        if (!controller.signal.aborted) {
+          setData(resp);
+        }
       })
-      .finally(() => setLoading(false));
+      .catch((err: unknown) => {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(
+          err instanceof ApiError
+            ? err.userMessage
+            : "We're temporarily unable to load data quality metrics. Please try again."
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
 
     return () => controller.abort();
   }, [retryTick]);

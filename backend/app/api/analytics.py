@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import date
-from typing import Literal
+from typing import Any, AsyncIterator, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from psycopg import Error as PsycopgError
+from psycopg_pool import PoolClosed, PoolTimeout
 
-from app.core.database import get_db_connection
+from app.core.cache import analytics_cache
+from app.core.database import DatabaseManager, DatabaseUnavailableError, db_manager
 from app.models.analytics import (
     CompaniesResponse,
     DataQualityResponse,
@@ -24,12 +29,90 @@ from app.services.analytics import (
     SnapshotNotFoundError,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 
-def get_analytics_service(conn=Depends(get_db_connection)) -> AnalyticsService:
-    """Dependency providing AnalyticsService backed by a pooled PostgreSQL connection."""
-    return AnalyticsService(AnalyticsRepository(conn))
+class _LazyConnectionProvider:
+    """Defers pool checkout until an uncached repository query actually runs."""
+
+    def __init__(self, manager: DatabaseManager) -> None:
+        self._manager = manager
+        self._cm: Any = None
+        self._conn: Any = None
+        self._db_error: BaseException | None = None
+
+    async def get_connection(self) -> Any:
+        if self._conn is None:
+            self._cm = self._manager.connection()
+            self._conn = await self._cm.__aenter__()
+        return self._conn
+
+    def mark_error(self, exc: BaseException) -> None:
+        self._db_error = exc
+
+    async def close(self) -> None:
+        if self._cm is not None:
+            cm = self._cm
+            err = self._db_error
+            self._cm = None
+            self._conn = None
+            self._db_error = None
+            if err is not None:
+                try:
+                    await cm.__aexit__(type(err), err, err.__traceback__)
+                except DatabaseUnavailableError:
+                    pass
+            else:
+                await cm.__aexit__(None, None, None)
+
+
+class _LazyAnalyticsRepository:
+    """Repository proxy that opens a pooled connection only on cache miss."""
+
+    def __init__(self, provider: _LazyConnectionProvider) -> None:
+        self._provider = provider
+        self._repo: AnalyticsRepository | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        async def _delegated(*args: Any, **kwargs: Any) -> Any:
+            try:
+                if self._repo is None:
+                    conn = await self._provider.get_connection()
+                    self._repo = AnalyticsRepository(conn)
+                method = getattr(self._repo, name)
+                return await method(*args, **kwargs)
+            except DatabaseUnavailableError:
+                raise
+            except (PsycopgError, PoolTimeout, PoolClosed, asyncio.TimeoutError, OSError) as exc:
+                self._provider.mark_error(exc)
+                raise DatabaseUnavailableError(
+                    "Database connection is temporarily unavailable."
+                ) from exc
+
+        return _delegated
+
+
+async def get_analytics_service() -> AsyncIterator[AnalyticsService]:
+    """Dependency providing AnalyticsService that avoids DB checkout on cache hits."""
+    provider = _LazyConnectionProvider(db_manager)
+    try:
+        yield AnalyticsService(_LazyAnalyticsRepository(provider), cache=analytics_cache)  # type: ignore[arg-type]
+    finally:
+        await provider.close()
+
+
+def _handle_service_error(endpoint: str, exc: Exception) -> HTTPException:
+    logger.warning(
+        "Analytics request failed on %s",
+        endpoint,
+        extra={"error_type": type(exc).__name__},
+    )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Analytics service temporarily unavailable.",
+    )
 
 
 @router.get("/overview", response_model=OverviewResponse)
@@ -42,10 +125,7 @@ async def analytics_overview(
     except SnapshotNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("overview", exc) from exc
 
 
 @router.get("/skills", response_model=SkillsListResponse)
@@ -72,10 +152,7 @@ async def analytics_skills(
     except SnapshotNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("skills", exc) from exc
 
 
 @router.get("/skills/{skill_id}", response_model=SkillDetailResponse)
@@ -102,10 +179,7 @@ async def analytics_skill_detail(
     except (SnapshotNotFoundError, SkillNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("skill_detail", exc) from exc
 
 
 @router.get("/locations", response_model=LocationsResponse)
@@ -119,10 +193,7 @@ async def analytics_locations(
     except SnapshotNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("locations", exc) from exc
 
 
 @router.get("/companies", response_model=CompaniesResponse)
@@ -136,10 +207,7 @@ async def analytics_companies(
     except SnapshotNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("companies", exc) from exc
 
 
 @router.get("/data-quality", response_model=DataQualityResponse)
@@ -149,10 +217,7 @@ async def analytics_data_quality(
     try:
         return await service.get_data_quality()
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("data_quality", exc) from exc
 
 
 @router.get("/filters", response_model=FiltersMetadataResponse)
@@ -162,7 +227,4 @@ async def analytics_filters(
     try:
         return await service.get_filters()
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Analytics service temporarily unavailable.",
-        ) from exc
+        raise _handle_service_error("filters", exc) from exc

@@ -12,12 +12,12 @@ import SkillBadge from '../components/common/SkillBadge';
 import GlobalFilterBar from '../components/common/GlobalFilterBar';
 import HorizontalSkillBarChart from '../components/charts/HorizontalSkillBarChart';
 import { useGlobalFilters } from '../context/FiltersContext';
-import { analyticsApi } from '../services/analyticsApi';
+import { analyticsApi, ApiError, isAbortError } from '../services/analyticsApi';
 import type { SkillDetailResponse, SkillsListResponse } from '../types/analytics';
 import type { SkillDemandItem } from '../types';
 
 export default function SkillExplorer() {
-  const { filters } = useGlobalFilters();
+  const { filters, metadata, loadingMetadata, metadataError } = useGlobalFilters();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 20;
@@ -47,6 +47,10 @@ export default function SkillExplorer() {
   const retryLoad = useCallback(() => setRetryTick((t) => t + 1), []);
 
   useEffect(() => {
+    if (loadingMetadata && !metadata && !metadataError) {
+      return;
+    }
+
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -65,18 +69,28 @@ export default function SkillExplorer() {
         controller.signal
       )
       .then((data) => {
+        if (controller.signal.aborted) return;
         setSkillsResp(data);
       })
       .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'Failed to load skill demand.');
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(
+          err instanceof ApiError
+            ? err.userMessage
+            : "We're temporarily unable to load skill demand metrics. Please try again."
+        );
       })
       .finally(() => {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
 
     return () => controller.abort();
   }, [
+    loadingMetadata,
+    metadata,
+    metadataError,
     filters.snapshot_date,
     filters.country,
     filters.work_mode,
@@ -110,12 +124,24 @@ export default function SkillExplorer() {
         },
         controller.signal
       )
-      .then((detail) => setSkillDetail(detail))
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setDetailError(err instanceof Error ? err.message : 'Failed to load skill detail.');
+      .then((detail) => {
+        if (!controller.signal.aborted) {
+          setSkillDetail(detail);
+        }
       })
-      .finally(() => setDetailLoading(false));
+      .catch((err: unknown) => {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setDetailError(
+          err instanceof ApiError
+            ? err.userMessage
+            : "We're temporarily unable to load skill details. Please try again."
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setDetailLoading(false);
+        }
+      });
 
     return () => controller.abort();
   }, [

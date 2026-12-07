@@ -19,7 +19,7 @@ import HorizontalSkillBarChart from '../components/charts/HorizontalSkillBarChar
 import DonutChartCard from '../components/charts/DonutChartCard';
 import LocationBarChart from '../components/charts/LocationBarChart';
 import { useGlobalFilters } from '../context/FiltersContext';
-import { analyticsApi } from '../services/analyticsApi';
+import { analyticsApi, ApiError, isAbortError } from '../services/analyticsApi';
 import type {
   DataQualityResponse,
   OverviewResponse,
@@ -40,7 +40,7 @@ function toDistribution(items: { label: string; count: number }[], total: number
 }
 
 export default function MarketOverview() {
-  const { filters } = useGlobalFilters();
+  const { filters, metadata, loadingMetadata, metadataError } = useGlobalFilters();
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [topSkillsResp, setTopSkillsResp] = useState<SkillsListResponse | null>(null);
   const [dataQuality, setDataQuality] = useState<DataQualityResponse | null>(null);
@@ -53,6 +53,10 @@ export default function MarketOverview() {
   }, []);
 
   useEffect(() => {
+    if (loadingMetadata && !metadata && !metadataError) {
+      return;
+    }
+
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -74,20 +78,30 @@ export default function MarketOverview() {
       analyticsApi.getDataQuality(controller.signal),
     ])
       .then(([ov, sk, dq]) => {
+        if (controller.signal.aborted) return;
         setOverview(ov);
         setTopSkillsResp(sk);
         setDataQuality(dq);
       })
       .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'Failed to load market overview.');
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(
+          err instanceof ApiError
+            ? err.userMessage
+            : "We're temporarily unable to load market overview metrics. Please try again."
+        );
       })
       .finally(() => {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
 
     return () => controller.abort();
   }, [
+    loadingMetadata,
+    metadata,
+    metadataError,
     filters.snapshot_date,
     filters.country,
     filters.work_mode,

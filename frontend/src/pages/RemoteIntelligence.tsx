@@ -19,11 +19,11 @@ import EmptyState from '../components/common/EmptyState';
 import DataTable from '../components/common/DataTable';
 import GlobalFilterBar from '../components/common/GlobalFilterBar';
 import { useGlobalFilters } from '../context/FiltersContext';
-import { analyticsApi } from '../services/analyticsApi';
+import { analyticsApi, ApiError, isAbortError } from '../services/analyticsApi';
 import type { LocationsResponse } from '../types/analytics';
 
 export default function RemoteIntelligence() {
-  const { filters } = useGlobalFilters();
+  const { filters, metadata, loadingMetadata, metadataError } = useGlobalFilters();
   const [locationsResp, setLocationsResp] = useState<LocationsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +32,10 @@ export default function RemoteIntelligence() {
   const retryLoad = useCallback(() => setRetryTick((t) => t + 1), []);
 
   useEffect(() => {
+    if (loadingMetadata && !metadata && !metadataError) {
+      return;
+    }
+
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -44,15 +48,27 @@ export default function RemoteIntelligence() {
         },
         controller.signal
       )
-      .then((data) => setLocationsResp(data))
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setError(err instanceof Error ? err.message : 'Failed to load location analytics.');
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setLocationsResp(data);
+        }
       })
-      .finally(() => setLoading(false));
+      .catch((err: unknown) => {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(
+          err instanceof ApiError
+            ? err.userMessage
+            : "We're temporarily unable to load location analytics. Please try again."
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
 
     return () => controller.abort();
-  }, [filters.snapshot_date, retryTick]);
+  }, [loadingMetadata, metadata, metadataError, filters.snapshot_date, retryTick]);
 
   const totals = useMemo(() => {
     const items = locationsResp?.items ?? [];

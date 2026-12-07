@@ -1,7 +1,10 @@
 """FastAPI application entry point."""
 
 import asyncio
+import logging
 import sys
+import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -9,28 +12,48 @@ from typing import AsyncIterator
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.analytics import router as analytics_router
 from app.api.health import router as health_router
+from app.core.cache import analytics_cache
 from app.core.config import get_settings
-from app.core.database import db_manager
+from app.core.database import DatabaseUnavailableError, db_manager
+from app.core.logging import configure_logging
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Manage database pool lifecycle across FastAPI startup and shutdown."""
+    """Manage database pool and cache lifecycle across FastAPI startup and shutdown."""
+    settings = get_settings()
+    analytics_cache.configure(
+        max_entries=settings.analytics_cache_max_entries,
+        ttl_seconds=settings.analytics_cache_ttl_seconds,
+    )
+    logger.info(
+        "Starting FastAPI application (env=%s, db=%s, cache_ttl=%ds)",
+        settings.app_env,
+        settings.redacted_database_url,
+        settings.analytics_cache_ttl_seconds,
+    )
     await db_manager.open()
     try:
         yield
     finally:
+        analytics_cache.clear()
         await db_manager.close()
+        logger.info("FastAPI application shutdown complete.")
 
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
+    configure_logging(settings.log_level)
+
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
@@ -44,6 +67,63 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def request_observability_middleware(request: Request, call_next):
+        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.exception(
+                "Unhandled request error",
+                extra={
+                    "request_id": request_id,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    "duration_ms": duration_ms,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            raise
+
+        duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        response.headers["X-Request-ID"] = request_id
+        log_fn = (
+            logger.debug
+            if request.url.path == "/healthz" and response.status_code < 400
+            else logger.info
+        )
+        log_fn(
+            "Request completed",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+            },
+        )
+        return response
+
+    @app.exception_handler(DatabaseUnavailableError)
+    async def handle_database_unavailable(
+        request: Request, exc: DatabaseUnavailableError
+    ) -> JSONResponse:
+        logger.warning(
+            "Database unavailable for request",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": "Analytics service temporarily unavailable."},
+        )
 
     app.include_router(health_router)
     app.include_router(analytics_router)

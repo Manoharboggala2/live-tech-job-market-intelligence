@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     db_pool_min_size: int = Field(default=1, ge=1, le=20)
     db_pool_max_size: int = Field(default=5, ge=1, le=50)
     db_connect_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    db_pool_wait_timeout_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
+    db_pool_max_idle_seconds: float = Field(default=300.0, ge=10.0, le=3600.0)
+    db_pool_max_lifetime_seconds: float = Field(default=1800.0, ge=60.0, le=7200.0)
+    db_pool_reconnect_timeout_seconds: float = Field(default=30.0, ge=5.0, le=300.0)
+    db_statement_timeout_ms: int = Field(default=15000, ge=1000, le=60000)
+
+    analytics_cache_ttl_seconds: int = Field(default=300, ge=0, le=86400)
+    analytics_cache_max_entries: int = Field(default=256, ge=1, le=4096)
+    log_level: str = Field(default="INFO")
 
     @field_validator("database_url")
     @classmethod
@@ -49,7 +58,12 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        normalized = [
+            origin.strip().rstrip("/")
+            for origin in self.cors_origins.split(",")
+            if origin.strip().rstrip("/")
+        ]
+        return list(dict.fromkeys(normalized))
 
     def get_normalized_database_url(self) -> str:
         """Return a psycopg-compatible PostgreSQL URL with sslmode=require for remote hosts."""

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { analyticsApi } from '../services/analyticsApi';
+import { analyticsApi, ApiError, isAbortError } from '../services/analyticsApi';
+import { useBackendStatus } from './BackendStatusContext';
 import type { AnalyticsFilterParams, FiltersMetadataResponse, WorkModeFilter } from '../types/analytics';
 
 interface FiltersContextValue {
@@ -23,6 +24,7 @@ const DEFAULT_FILTERS: AnalyticsFilterParams = {
 const FiltersContext = createContext<FiltersContextValue | undefined>(undefined);
 
 export function FiltersProvider({ children }: { children: ReactNode }) {
+  const { status: backendStatus } = useBackendStatus();
   const [filters, setFilters] = useState<AnalyticsFilterParams>(DEFAULT_FILTERS);
   const [metadata, setMetadata] = useState<FiltersMetadataResponse | null>(null);
   const [loadingMetadata, setLoadingMetadata] = useState(true);
@@ -30,6 +32,10 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
   const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
+    if (backendStatus !== 'connected') {
+      return;
+    }
+
     const controller = new AbortController();
     setLoadingMetadata(true);
     setMetadataError(null);
@@ -37,6 +43,7 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
     analyticsApi
       .getFilters(controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         setMetadata(data);
         setFilters((prev) => ({
           ...prev,
@@ -44,15 +51,19 @@ export function FiltersProvider({ children }: { children: ReactNode }) {
         }));
       })
       .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setMetadataError(err instanceof Error ? err.message : 'Failed to load filter options.');
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setMetadataError(
+          err instanceof ApiError ? err.userMessage : 'Unable to load filter options right now.'
+        );
       })
       .finally(() => {
-        setLoadingMetadata(false);
+        if (!controller.signal.aborted) {
+          setLoadingMetadata(false);
+        }
       });
 
     return () => controller.abort();
-  }, [reloadTick]);
+  }, [backendStatus, reloadTick]);
 
   const setFilter = useCallback(
     <K extends keyof AnalyticsFilterParams>(key: K, value: AnalyticsFilterParams[K]) => {

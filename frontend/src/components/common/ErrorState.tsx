@@ -12,7 +12,10 @@ export default function ErrorState({
   onRetry,
 }: ErrorStateProps) {
   return (
-    <div className="bg-white border border-red-200 rounded-lg p-8 flex flex-col items-center justify-center text-center">
+    <div
+      className="bg-white border border-red-200 rounded-lg p-8 flex flex-col items-center justify-center text-center"
+      role="alert"
+    >
       <div className="w-10 h-10 rounded-full bg-red-50 flex items-center justify-center mb-3">
         <AlertCircle size={20} className="text-red-600" />
       </div>

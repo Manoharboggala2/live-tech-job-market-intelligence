@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 
+from app.core.cache import AnalyticsTTLCache
 from app.models.analytics import (
     BreakdownItem,
     CompaniesResponse,
@@ -25,6 +27,8 @@ from app.models.analytics import (
 )
 from app.repositories.analytics import AnalyticsRepository
 
+logger = logging.getLogger(__name__)
+
 
 class SnapshotNotFoundError(LookupError):
     """Raised when no analytics snapshot exists or the requested snapshot_date is absent."""
@@ -35,10 +39,27 @@ class SkillNotFoundError(LookupError):
 
 
 class AnalyticsService:
-    """Orchestrates snapshot resolution, KPI calculations, and response mapping."""
+    """Orchestrates snapshot resolution, KPI calculations, caching, and response mapping."""
 
-    def __init__(self, repo: AnalyticsRepository) -> None:
+    def __init__(
+        self,
+        repo: AnalyticsRepository,
+        cache: AnalyticsTTLCache | None = None,
+    ) -> None:
         self._repo = repo
+        self._cache = cache
+
+    def _cache_get(self, key: str):
+        if self._cache is None:
+            return None
+        hit = self._cache.get(key)
+        if hit is not None:
+            logger.debug("Analytics cache hit", extra={"cache_status": "hit"})
+        return hit
+
+    def _cache_set(self, key: str, value: object) -> None:
+        if self._cache is not None:
+            self._cache.set(key, value)
 
     async def _resolve_snapshot_date(self, snapshot_date: date | None) -> date:
         if snapshot_date is None:
@@ -54,9 +75,14 @@ class AnalyticsService:
         return snapshot_date
 
     async def get_overview(self, snapshot_date: date | None = None) -> OverviewResponse:
+        key = f"overview:{snapshot_date.isoformat() if snapshot_date else 'latest'}"
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         resolved_date = await self._resolve_snapshot_date(snapshot_date)
         data = await self._repo.get_overview_counts(resolved_date)
-        return OverviewResponse(
+        result = OverviewResponse(
             snapshot_date=resolved_date,
             total_jobs=data["total_jobs"],
             by_source=[BreakdownItem(**r) for r in data["by_source"]],
@@ -70,6 +96,8 @@ class AnalyticsService:
                 sources=[SourceFreshnessItem(**r) for r in data["source_freshness"]],
             ),
         )
+        self._cache_set(key, result)
+        return result
 
     async def get_skills(
         self,
@@ -82,6 +110,18 @@ class AnalyticsService:
         page: int = 1,
         page_size: int = 20,
     ) -> SkillsListResponse:
+        norm_country = country.strip().upper() if country else ""
+        norm_work_mode = work_mode.strip().lower() if work_mode else ""
+        norm_source = source.strip().lower() if source else ""
+        norm_emp = employment_type.strip() if employment_type else ""
+        key = (
+            f"skills:{snapshot_date.isoformat() if snapshot_date else 'latest'}:"
+            f"{norm_country}:{norm_work_mode}:{norm_source}:{norm_emp}:{page}:{page_size}"
+        )
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         resolved_date = await self._resolve_snapshot_date(snapshot_date)
         data = await self._repo.get_skills_demand(
             snapshot_date=resolved_date,
@@ -103,7 +143,7 @@ class AnalyticsService:
             )
             for r in data["items"]
         ]
-        return SkillsListResponse(
+        result = SkillsListResponse(
             snapshot_date=resolved_date,
             population_jobs=pop,
             page=page,
@@ -111,6 +151,8 @@ class AnalyticsService:
             total_skills=data["total_skills"],
             items=items,
         )
+        self._cache_set(key, result)
+        return result
 
     async def get_skill_detail(
         self,
@@ -123,6 +165,18 @@ class AnalyticsService:
         employment_type: str | None = None,
         limit: int = 20,
     ) -> SkillDetailResponse:
+        norm_country = country.strip().upper() if country else ""
+        norm_work_mode = work_mode.strip().lower() if work_mode else ""
+        norm_source = source.strip().lower() if source else ""
+        norm_emp = employment_type.strip() if employment_type else ""
+        key = (
+            f"skill_detail:{skill_id}:{snapshot_date.isoformat() if snapshot_date else 'latest'}:"
+            f"{norm_country}:{norm_work_mode}:{norm_source}:{norm_emp}:{limit}"
+        )
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         resolved_date = await self._resolve_snapshot_date(snapshot_date)
         data = await self._repo.get_skill_detail(
             skill_id=skill_id,
@@ -136,7 +190,7 @@ class AnalyticsService:
         if data is None:
             raise SkillNotFoundError(f"Skill {skill_id} not found.")
         skill = data["skill"]
-        return SkillDetailResponse(
+        result = SkillDetailResponse(
             snapshot_date=resolved_date,
             skill_id=skill["skill_id"],
             skill_name=skill["skill_name"],
@@ -144,35 +198,56 @@ class AnalyticsService:
             demand_count=data["demand_count"],
             jobs=[SkillJobItem(**j) for j in data["jobs"]],
         )
+        self._cache_set(key, result)
+        return result
 
     async def get_locations(
         self, *, snapshot_date: date | None = None, limit: int = 50
     ) -> LocationsResponse:
+        key = f"locations:{snapshot_date.isoformat() if snapshot_date else 'latest'}:{limit}"
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         resolved_date = await self._resolve_snapshot_date(snapshot_date)
         rows = await self._repo.get_locations_summary(resolved_date, limit=limit)
-        return LocationsResponse(
+        result = LocationsResponse(
             snapshot_date=resolved_date,
             items=[LocationRow(**r) for r in rows],
         )
+        self._cache_set(key, result)
+        return result
 
     async def get_companies(
         self, *, snapshot_date: date | None = None, limit: int = 20
     ) -> CompaniesResponse:
+        key = f"companies:{snapshot_date.isoformat() if snapshot_date else 'latest'}:{limit}"
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         resolved_date = await self._resolve_snapshot_date(snapshot_date)
         rows = await self._repo.get_companies_summary(resolved_date, limit=limit)
-        return CompaniesResponse(
+        result = CompaniesResponse(
             snapshot_date=resolved_date,
             items=[CompanyRow(**r) for r in rows],
         )
+        self._cache_set(key, result)
+        return result
 
     async def get_data_quality(self) -> DataQualityResponse:
+        key = "data_quality"
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         data = await self._repo.get_data_quality_metrics()
         notes: list[str] = []
         if data["snapshot_dates_count"] <= 1:
             notes.append("Single snapshot available; longitudinal trends are not yet computable.")
         if data["salary_coverage_count"] == 0:
             notes.append("No salary records present in current core dataset.")
-        return DataQualityResponse(
+        result = DataQualityResponse(
             total_core_jobs=data["total_core_jobs"],
             jobs_with_valid_url=data["jobs_with_valid_url"],
             jobs_missing_location=data["jobs_missing_location"],
@@ -185,10 +260,17 @@ class AnalyticsService:
             source_coverage=[SourceCoverageItem(**r) for r in data["source_coverage"]],
             summary_notes=notes,
         )
+        self._cache_set(key, result)
+        return result
 
     async def get_filters(self) -> FiltersMetadataResponse:
+        key = "filters"
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached
+
         data = await self._repo.get_filters_metadata()
-        return FiltersMetadataResponse(
+        result = FiltersMetadataResponse(
             sources=data["sources"],
             work_modes=data["work_modes"],
             employment_types=data["employment_types"],
@@ -196,3 +278,5 @@ class AnalyticsService:
             snapshot_dates=data["snapshot_dates"],
             skill_categories=data["skill_categories"],
         )
+        self._cache_set(key, result)
+        return result
