@@ -135,6 +135,7 @@ class GreenhouseConnector(SourceConnector):
                     if consecutive_failures >= self._config.max_consecutive_failures:
                         circuit_open = True
         finally:
+            self.last_retry_count = int(getattr(client, "retry_count", 0))
             if owns_client:
                 client.close()
 

@@ -150,6 +150,7 @@ class ETLOrchestrator:
                     run_record.records_inserted += inserted
 
                 src_log.status = SourceLogStatus.SUCCESS
+                src_log.retry_count = int(getattr(connector, "last_retry_count", 0))
                 connector_comp = getattr(connector, "last_fetch_completeness", None)
                 if connector_comp is not None and connector_comp != RunCompleteness.COMPLETE:
                     src_log.completeness = connector_comp
@@ -164,6 +165,7 @@ class ETLOrchestrator:
                 src_log.end_timestamp = datetime.now(timezone.utc)
             except Exception as exc:
                 src_log.status = SourceLogStatus.FAILED
+                src_log.retry_count = int(getattr(connector, "last_retry_count", 0))
                 if isinstance(exc, ConnectorHttpError) and exc.status_code == 429:
                     src_log.completeness = RunCompleteness.RATE_LIMITED
                 else:

@@ -86,17 +86,30 @@ class AnalyticsRepository(BaseRepository):
         snapshot_dates_available = await self.fetch_val(
             "SELECT COUNT(DISTINCT date_key)::int FROM fact_job_postings"
         )
-        latest_etl_run_at = await self.fetch_val(
-            "SELECT MAX(end_timestamp) FROM etl_runs WHERE status IN ('success', 'partial_success')"
+        latest_etl_row = await self.fetch_one(
+            """
+            SELECT end_timestamp, status
+            FROM etl_runs
+            WHERE status IN ('success', 'partial_success')
+              AND end_timestamp IS NOT NULL
+            ORDER BY end_timestamp DESC, run_id DESC
+            LIMIT 1
+            """
         )
+        latest_etl_run_at = latest_etl_row["end_timestamp"] if latest_etl_row else None
+        latest_etl_status = latest_etl_row["status"] if latest_etl_row else None
         source_freshness = await self.fetch_all(
             """
-            SELECT source_name, MAX(end_timestamp) AS last_success_at,
-                   COALESCE(SUM(records_extracted), 0)::int AS records_extracted
-            FROM etl_source_logs
-            WHERE status = 'success'
-            GROUP BY source_name
-            ORDER BY source_name ASC
+            SELECT DISTINCT ON (s.source_name)
+                   s.source_name,
+                   s.end_timestamp AS last_success_at,
+                   COALESCE(s.records_extracted, 0)::int AS records_extracted
+            FROM etl_source_logs s
+            JOIN etl_runs r ON r.run_id = s.run_id
+            WHERE s.status = 'success'
+              AND r.status IN ('success', 'partial_success')
+              AND s.end_timestamp IS NOT NULL
+            ORDER BY s.source_name ASC, s.end_timestamp DESC, s.log_id DESC
             """
         )
         return {
@@ -108,6 +121,7 @@ class AnalyticsRepository(BaseRepository):
             "by_company": by_company,
             "snapshot_dates_available": int(snapshot_dates_available or 0),
             "latest_etl_run_at": latest_etl_run_at,
+            "latest_etl_status": latest_etl_status,
             "source_freshness": source_freshness,
         }
 

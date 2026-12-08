@@ -141,6 +141,7 @@ class RemotiveConnector(SourceConnector):
                     )
                 )
         finally:
+            self.last_retry_count = int(getattr(client, "retry_count", 0))
             if owns_client:
                 client.close()
 

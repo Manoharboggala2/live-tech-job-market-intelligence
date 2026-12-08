@@ -111,18 +111,14 @@ class PsycopgStagingWriter(StagingWriter):
                 for rec in valid_records:
                     cur.execute(
                         """
-                        INSERT INTO stg_job_postings (
-                            source_name, source_job_id, raw_payload, fetched_at, status, rejection_reason
-                        )
-                        SELECT %s, %s, %s, %s, %s, %s
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM stg_job_postings
-                            WHERE source_name = %s AND source_job_id = %s
-                        )
+                        UPDATE stg_job_postings
+                        SET raw_payload = %s,
+                            fetched_at = GREATEST(fetched_at, %s),
+                            status = %s,
+                            rejection_reason = %s
+                        WHERE source_name = %s AND source_job_id = %s
                         """,
                         (
-                            rec.source_name,
-                            rec.source_job_id,
                             Jsonb(rec.raw_payload),
                             rec.fetched_at,
                             rec.status.value,
@@ -131,6 +127,23 @@ class PsycopgStagingWriter(StagingWriter):
                             rec.source_job_id,
                         ),
                     )
+                    if cur.rowcount == 0:
+                        cur.execute(
+                            """
+                            INSERT INTO stg_job_postings (
+                                source_name, source_job_id, raw_payload, fetched_at, status, rejection_reason
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            """,
+                            (
+                                rec.source_name,
+                                rec.source_job_id,
+                                Jsonb(rec.raw_payload),
+                                rec.fetched_at,
+                                rec.status.value,
+                                rec.rejection_reason,
+                            ),
+                        )
                     inserted += cur.rowcount
         return inserted
 

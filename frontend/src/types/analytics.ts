@@ -28,6 +28,7 @@ export interface SourceFreshnessItem {
 export interface FreshnessMetadata {
   snapshot_dates_available: number;
   latest_etl_run_at: string | null;
+  latest_etl_status?: string | null;
   sources: SourceFreshnessItem[];
 }
 

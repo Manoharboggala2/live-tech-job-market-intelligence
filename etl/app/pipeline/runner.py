@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from app.analytics_loader.models import AnalyticsLoadReport, CoreJobInput, CoreJobSkillInput
 from app.analytics_loader.repository import AnalyticsRepository, InMemoryAnalyticsRepository
@@ -63,14 +63,27 @@ def sync_in_memory_staging_to_core(
     core_repo: InMemoryCoreRepository,
 ) -> None:
     """Synchronize staged rows from InMemoryStagingWriter into InMemoryCoreRepository."""
-    existing_keys = {(r.source_name, r.source_job_id) for r in core_repo.staging_rows}
+    existing_idx = {
+        (r.source_name, r.source_job_id): idx for idx, r in enumerate(core_repo.staging_rows)
+    }
     next_id = max((r.stg_id for r in core_repo.staging_rows), default=0)
     for rec in staging_writer.staging_records:
         key = (rec.source_name, rec.source_job_id)
-        if key in existing_keys:
+        if key in existing_idx:
+            pos = existing_idx[key]
+            prev = core_repo.staging_rows[pos]
+            if rec.fetched_at >= prev.fetched_at:
+                core_repo.staging_rows[pos] = StagingRowInput(
+                    stg_id=prev.stg_id,
+                    source_name=rec.source_name,
+                    source_job_id=rec.source_job_id,
+                    raw_payload=rec.raw_payload,
+                    fetched_at=max(prev.fetched_at, rec.fetched_at),
+                    status=rec.status.value,
+                )
             continue
         next_id += 1
-        existing_keys.add(key)
+        existing_idx[key] = len(core_repo.staging_rows)
         core_repo.staging_rows.append(
             StagingRowInput(
                 stg_id=next_id,
@@ -150,8 +163,17 @@ class ReadOnlyReconcilingCoreRepository(CoreRepository):
     def supports_job_url_column(self) -> bool:
         return self._backing.supports_job_url_column()
 
+    def supports_lifecycle_columns(self) -> bool:
+        return self._backing.supports_lifecycle_columns()
+
     def fetch_existing_job_states(self):
         return self._backing.fetch_existing_job_states()
+
+    def update_existing_jobs_batch(self, updates: list[dict[str, Any]], *, batch_size: int = 250) -> None:
+        raise RuntimeError("Write operation update_existing_jobs_batch blocked in read-only dry-run")
+
+    def increment_missing_runs_batch(self, updates: list[tuple[int, int, datetime]], *, batch_size: int = 500) -> None:
+        raise RuntimeError("Write operation increment_missing_runs_batch blocked in read-only dry-run")
 
     def insert_company(self, name: str, normalized_name: str, website_url: str | None = None) -> int:
         raise RuntimeError("Write operation insert_company blocked in read-only dry-run")
@@ -215,6 +237,12 @@ class IntegratedPipelineRunner:
         supplement_skills_from_description: bool = False,
         normalize_roles: bool = True,
         include_non_technical: bool = True,
+        include_unknown_roles: bool = True,
+        skip_same_source_duplicate_hashes: bool = False,
+        skip_cross_source_duplicates: bool = False,
+        prefer_ats_precedence: bool = False,
+        update_existing_changed_fields: bool = False,
+        availability_checker: Callable[[str | None], bool | None] | None = None,
         run_snapshot: bool = False,
         snapshot_date: date | str | None = None,
         analytics_batch_size: int = 250,
@@ -270,6 +298,8 @@ class IntegratedPipelineRunner:
                 enable_expiry=False,
                 expiry_after_days=base_cfg.expiry_after_days,
                 require_complete_run=True,
+                consecutive_missing_threshold=base_cfg.consecutive_missing_threshold,
+                verify_before_expiry=base_cfg.verify_before_expiry,
             )
             expiry_protected_reason = "dry_run=True disables lifecycle expiry"
         elif core_limit is not None:
@@ -278,6 +308,8 @@ class IntegratedPipelineRunner:
                 enable_expiry=False,
                 expiry_after_days=base_cfg.expiry_after_days,
                 require_complete_run=True,
+                consecutive_missing_threshold=base_cfg.consecutive_missing_threshold,
+                verify_before_expiry=base_cfg.verify_before_expiry,
             )
             expiry_protected_reason = "core_limit is set; limited runs cannot trigger expiry"
         elif summary.max_records_per_source is not None:
@@ -286,6 +318,8 @@ class IntegratedPipelineRunner:
                 enable_expiry=False,
                 expiry_after_days=base_cfg.expiry_after_days,
                 require_complete_run=True,
+                consecutive_missing_threshold=base_cfg.consecutive_missing_threshold,
+                verify_before_expiry=base_cfg.verify_before_expiry,
             )
             expiry_protected_reason = (
                 "max_records_per_source is set; capped sampling cannot trigger expiry"
@@ -303,6 +337,12 @@ class IntegratedPipelineRunner:
             batch_size=core_batch_size,
             normalize_roles=normalize_roles,
             include_non_technical=include_non_technical,
+            include_unknown_roles=include_unknown_roles,
+            skip_same_source_duplicate_hashes=skip_same_source_duplicate_hashes,
+            skip_cross_source_duplicates=skip_cross_source_duplicates,
+            prefer_ats_precedence=prefer_ats_precedence,
+            update_existing_changed_fields=update_existing_changed_fields,
+            availability_checker=availability_checker,
         )
 
         analytics_report: AnalyticsLoadReport | None = None

@@ -98,6 +98,7 @@ class ArbeitnowConnector(SourceConnector):
                 if page == self._config.max_pages and isinstance(links, dict) and links.get("next"):
                     was_capped = True
         finally:
+            self.last_retry_count = int(getattr(client, "retry_count", 0))
             if owns_client:
                 client.close()
 

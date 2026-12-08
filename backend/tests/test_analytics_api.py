@@ -27,6 +27,7 @@ def _build_mock_repo() -> AsyncMock:
         "by_company": [{"label": "Canonical_Managed_Posts", "count": 10}],
         "snapshot_dates_available": 1,
         "latest_etl_run_at": datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc),
+        "latest_etl_status": "success",
         "source_freshness": [
             {
                 "source_name": "remotive",
@@ -120,6 +121,7 @@ def test_overview_and_filters_endpoints(monkeypatch) -> None:
         assert body["snapshot_date"] == "2026-11-30"
         assert body["total_jobs"] == 20
         assert body["freshness"]["snapshot_dates_available"] == 1
+        assert body["freshness"]["latest_etl_status"] == "success"
 
         r_flt = client.get("/api/analytics/filters")
         assert r_flt.status_code == 200
@@ -186,3 +188,87 @@ def test_invalid_params_missing_snapshot_and_db_error_safety(monkeypatch) -> Non
         assert r_err.status_code == 503
         assert "SECRET_PW" not in r_err.text
         assert r_err.json() == {"detail": "Analytics service temporarily unavailable."}
+
+
+def test_overview_freshness_distinguishes_partial_success_and_missing(monkeypatch) -> None:
+    repo = _build_mock_repo()
+    repo.get_overview_counts.return_value["latest_etl_status"] = "partial_success"
+
+    with _client_with_repo(monkeypatch, repo) as client:
+        r_partial = client.get("/api/analytics/overview")
+        assert r_partial.status_code == 200
+        assert r_partial.json()["freshness"]["latest_etl_status"] == "partial_success"
+
+    repo_empty = _build_mock_repo()
+    repo_empty.get_overview_counts.return_value["latest_etl_run_at"] = None
+    repo_empty.get_overview_counts.return_value["latest_etl_status"] = None
+    repo_empty.get_overview_counts.return_value["source_freshness"] = []
+
+    with _client_with_repo(monkeypatch, repo_empty) as client:
+        r_none = client.get("/api/analytics/overview")
+        assert r_none.status_code == 200
+        freshness = r_none.json()["freshness"]
+        assert freshness["latest_etl_run_at"] is None
+        assert freshness["latest_etl_status"] is None
+        assert freshness["sources"] == []
+
+
+def test_overview_repository_excludes_failed_etl_runs_from_freshness() -> None:
+    import asyncio
+    from unittest.mock import MagicMock
+
+    mock_conn = MagicMock()
+    repo = AnalyticsRepository(mock_conn)
+    repo.fetch_val = AsyncMock(side_effect=[20, 1])
+    repo.fetch_one = AsyncMock(return_value=None)
+    repo.fetch_all = AsyncMock(return_value=[])
+
+    result = asyncio.run(repo.get_overview_counts(date(2026, 12, 8)))
+
+    assert result["latest_etl_run_at"] is None
+    assert result["latest_etl_status"] is None
+    assert result["source_freshness"] == []
+    run_sql = repo.fetch_one.await_args.args[0]
+    assert "status IN ('success', 'partial_success')" in run_sql
+    # source_freshness is the 6th fetch_all call (after source, work_mode, emp_type, location, company)
+    src_sql = repo.fetch_all.await_args_list[-1].args[0]
+    assert "DISTINCT ON (s.source_name)" in src_sql
+    assert "JOIN etl_runs r ON r.run_id = s.run_id" in src_sql
+    assert "r.status IN ('success', 'partial_success')" in src_sql
+    assert "SUM(" not in src_sql
+
+
+def test_overview_repository_uses_latest_source_count_for_multiple_and_partial_runs() -> None:
+    import asyncio
+    from unittest.mock import MagicMock
+
+    mock_conn = MagicMock()
+    repo = AnalyticsRepository(mock_conn)
+    repo.fetch_val = AsyncMock(side_effect=[1036, 2])
+    repo.fetch_one = AsyncMock(
+        return_value={
+            "end_timestamp": datetime(2026, 12, 8, 6, 6, tzinfo=timezone.utc),
+            "status": "partial_success",
+        }
+    )
+    repo.fetch_all = AsyncMock(
+        side_effect=[
+            [{"label": "greenhouse", "count": 759}],
+            [{"label": "remote", "count": 400}],
+            [{"label": "Full-time", "count": 1036}],
+            [{"country_code": "US", "country_name": "United States", "count": 500}],
+            [{"label": "Example", "count": 50}],
+            [
+                {
+                    "source_name": "greenhouse",
+                    "last_success_at": datetime(2026, 12, 8, 6, 5, tzinfo=timezone.utc),
+                    "records_extracted": 5618,
+                }
+            ],
+        ]
+    )
+
+    result = asyncio.run(repo.get_overview_counts(date(2026, 12, 8)))
+
+    assert result["latest_etl_status"] == "partial_success"
+    assert result["source_freshness"][0]["records_extracted"] == 5618

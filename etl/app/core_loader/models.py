@@ -62,6 +62,22 @@ class ExistingJobState:
     last_seen_at: datetime
     is_active: bool
     dedup_hash: str | None = None
+    title: str | None = None
+    description: str | None = None
+    company_id: int | None = None
+    location_id: int | None = None
+    technology_role: str | None = None
+    employment_type: str | None = None
+    work_mode: str | None = None
+    posted_date: Any | None = None
+    salary_min: Decimal | None = None
+    salary_max: Decimal | None = None
+    salary_currency: str | None = None
+    salary_period: str | None = None
+    job_url: str | None = None
+    first_seen_at: datetime | None = None
+    consecutive_missing_runs: int = 0
+    expired_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +98,8 @@ class LifecycleConfig:
     enable_expiry: bool = True
     expiry_after_days: int = 14
     require_complete_run: bool = True
+    consecutive_missing_threshold: int = 1
+    verify_before_expiry: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,10 +148,14 @@ class CoreLoadReport:
     duplicate_skill_tags: list[str] = field(default_factory=list)
     job_postings_inserted: list[PlannedJobPosting] = field(default_factory=list)
     job_postings_skipped_duplicate: list[tuple[str, str]] = field(default_factory=list)
+    job_postings_updated: list[tuple[str, str]] = field(default_factory=list)
     job_postings_refreshed: list[tuple[str, str]] = field(default_factory=list)
     job_postings_reactivated: list[tuple[str, str]] = field(default_factory=list)
     job_postings_expired: list[tuple[str, str]] = field(default_factory=list)
     job_postings_protected_from_expiry: list[tuple[str, str, str]] = field(default_factory=list)
+    expiry_verification_live_protected: int = 0
+    expiry_candidates_incremented: int = 0
+    unknown_role_excluded_count: int = 0
     lifecycle_decisions: list[LifecycleDecision] = field(default_factory=list)
     job_skills_created: int = 0
     duplicate_job_skill_prevented: int = 0

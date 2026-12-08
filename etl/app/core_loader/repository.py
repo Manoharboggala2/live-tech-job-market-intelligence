@@ -105,8 +105,26 @@ class CoreRepository(ABC):
         """Batch-update (job_id, last_seen_at, reactivate) for re-observed jobs."""
 
     @abstractmethod
-    def expire_jobs_batch(self, job_ids: list[int]) -> int:
+    def expire_jobs_batch(
+        self, job_ids: list[int], *, expired_at: datetime | None = None
+    ) -> int:
         """Batch-deactivate active jobs by job_id (is_active = FALSE) and return updated count."""
+
+    def supports_lifecycle_columns(self) -> bool:
+        """Return True if optional lifecycle tracking columns exist on `job_postings`."""
+        return False
+
+    def update_existing_jobs_batch(
+        self, updates: list[dict[str, Any]], *, batch_size: int = 250
+    ) -> None:
+        """Batch-update changed metadata on existing jobs while preserving first_seen_at."""
+        return None
+
+    def increment_missing_runs_batch(
+        self, updates: list[tuple[int, int, datetime]], *, batch_size: int = 500
+    ) -> None:
+        """Batch-update consecutive_missing_runs for active jobs missing from a complete source run."""
+        return None
 
 
 class InMemoryCoreRepository(CoreRepository):
@@ -187,9 +205,15 @@ class InMemoryCoreRepository(CoreRepository):
         self._seq["job"] += 1
         jid = self._seq["job"]
         key = (payload["source_name"], payload["source_job_id"])
+        seen_at = payload.get("last_seen_at") or datetime.now(timezone.utc)
         self.job_postings[key] = {
-            "last_seen_at": payload.get("last_seen_at") or datetime.now(timezone.utc),
+            "first_seen_at": payload.get("first_seen_at") or seen_at,
+            "last_seen_at": seen_at,
             "is_active": payload.get("is_active", True),
+            "consecutive_missing_runs": 0,
+            "expired_at": None,
+            "last_lifecycle_event": "insert",
+            "last_lifecycle_at": seen_at,
             **payload,
             "job_id": jid,
         }
@@ -218,6 +242,9 @@ class InMemoryCoreRepository(CoreRepository):
             for job_id, skill_id, _conf in rows[i : i + max(1, batch_size)]:
                 self.job_skills.add((job_id, skill_id))
 
+    def supports_lifecycle_columns(self) -> bool:
+        return True
+
     def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
         states: dict[tuple[str, str], ExistingJobState] = {}
         for key, v in self.job_postings.items():
@@ -228,8 +255,61 @@ class InMemoryCoreRepository(CoreRepository):
                 last_seen_at=v.get("last_seen_at") or datetime.now(timezone.utc),
                 is_active=bool(v.get("is_active", True)),
                 dedup_hash=v.get("dedup_hash"),
+                title=v.get("title"),
+                description=v.get("description"),
+                company_id=v.get("company_id"),
+                location_id=v.get("location_id"),
+                technology_role=v.get("technology_role"),
+                employment_type=v.get("employment_type"),
+                work_mode=v.get("work_mode"),
+                posted_date=v.get("posted_date"),
+                salary_min=v.get("salary_min"),
+                salary_max=v.get("salary_max"),
+                salary_currency=v.get("salary_currency"),
+                salary_period=v.get("salary_period"),
+                job_url=v.get("job_url"),
+                first_seen_at=v.get("first_seen_at"),
+                consecutive_missing_runs=int(v.get("consecutive_missing_runs", 0)),
+                expired_at=v.get("expired_at"),
             )
         return states
+
+    def update_existing_jobs_batch(
+        self, updates: list[dict[str, Any]], *, batch_size: int = 250
+    ) -> None:
+        by_id = {v["job_id"]: v for v in self.job_postings.values()}
+        for upd in updates:
+            row = by_id.get(upd["job_id"])
+            if row is None:
+                continue
+            for field_name in (
+                "title",
+                "description",
+                "company_id",
+                "location_id",
+                "technology_role",
+                "employment_type",
+                "work_mode",
+                "posted_date",
+                "salary_min",
+                "salary_max",
+                "salary_currency",
+                "salary_period",
+                "job_url",
+                "dedup_hash",
+            ):
+                if field_name in upd:
+                    row[field_name] = upd[field_name]
+            seen_at = upd["last_seen_at"]
+            prev_seen = row.get("last_seen_at")
+            if prev_seen is None or seen_at > prev_seen:
+                row["last_seen_at"] = seen_at
+            if upd.get("reactivate"):
+                row["is_active"] = True
+                row["expired_at"] = None
+            row["consecutive_missing_runs"] = 0
+            row["last_lifecycle_event"] = "reactivate" if upd.get("reactivate") else "update"
+            row["last_lifecycle_at"] = seen_at
 
     def refresh_job_observations_batch(
         self, updates: list[tuple[int, datetime, bool]]
@@ -244,15 +324,37 @@ class InMemoryCoreRepository(CoreRepository):
                 row["last_seen_at"] = seen_at
             if reactivate:
                 row["is_active"] = True
+                row["expired_at"] = None
+            row["consecutive_missing_runs"] = 0
+            row["last_lifecycle_event"] = "reactivate" if reactivate else "refresh"
+            row["last_lifecycle_at"] = seen_at
 
-    def expire_jobs_batch(self, job_ids: list[int]) -> int:
+    def increment_missing_runs_batch(
+        self, updates: list[tuple[int, int, datetime]], *, batch_size: int = 500
+    ) -> None:
+        by_id = {v["job_id"]: v for v in self.job_postings.values()}
+        for job_id, missing_count, checked_at in updates:
+            row = by_id.get(job_id)
+            if row is None:
+                continue
+            row["consecutive_missing_runs"] = missing_count
+            row["last_lifecycle_event"] = "missing_complete_run"
+            row["last_lifecycle_at"] = checked_at
+
+    def expire_jobs_batch(
+        self, job_ids: list[int], *, expired_at: datetime | None = None
+    ) -> int:
         if not job_ids:
             return 0
         target = set(job_ids)
+        ts = expired_at or datetime.now(timezone.utc)
         updated = 0
         for row in self.job_postings.values():
             if row["job_id"] in target and row.get("is_active", True):
                 row["is_active"] = False
+                row["expired_at"] = row.get("expired_at") or ts
+                row["last_lifecycle_event"] = "expired"
+                row["last_lifecycle_at"] = ts
                 updated += 1
         return updated
 
@@ -263,6 +365,7 @@ class PsycopgCoreRepository(CoreRepository):
     def __init__(self, conn: Any) -> None:
         self._conn = conn
         self._supports_job_url_cached: bool | None = None
+        self._supports_lifecycle_cached: bool | None = None
 
     def fetch_staging_rows(self, limit: int | None = None) -> list[StagingRowInput]:
         sql = (
@@ -576,11 +679,36 @@ class PsycopgCoreRepository(CoreRepository):
                     tuple(params),
                 )
 
-    def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
+    def supports_lifecycle_columns(self) -> bool:
+        if self._supports_lifecycle_cached is not None:
+            return self._supports_lifecycle_cached
         with self._conn.cursor() as cur:
             cur.execute(
-                "SELECT job_id, source_name, source_job_id, last_seen_at, is_active, dedup_hash "
-                "FROM job_postings"
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM information_schema.columns "
+                "  WHERE table_schema = current_schema() AND table_name = 'job_postings' "
+                "    AND column_name = 'consecutive_missing_runs'"
+                ")"
+            )
+            self._supports_lifecycle_cached = bool(cur.fetchone()[0])
+            return self._supports_lifecycle_cached
+
+    def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
+        has_url = self.supports_job_url_column()
+        has_lc = self.supports_lifecycle_columns()
+        url_expr = "job_url" if has_url else "NULL::text"
+        lc_expr = (
+            "consecutive_missing_runs, expired_at"
+            if has_lc
+            else "0 AS consecutive_missing_runs, NULL::timestamptz AS expired_at"
+        )
+        with self._conn.cursor() as cur:
+            cur.execute(
+                f"SELECT job_id, source_name, source_job_id, last_seen_at, is_active, dedup_hash, "
+                f"title, description, company_id, location_id, technology_role, employment_type, "
+                f"work_mode, posted_date, salary_min, salary_max, salary_currency, salary_period, "
+                f"{url_expr}, first_seen_at, {lc_expr} "
+                f"FROM job_postings"
             )
             return {
                 (r[1], r[2]): ExistingJobState(
@@ -590,14 +718,135 @@ class PsycopgCoreRepository(CoreRepository):
                     last_seen_at=r[3],
                     is_active=bool(r[4]),
                     dedup_hash=r[5],
+                    title=r[6],
+                    description=r[7],
+                    company_id=r[8],
+                    location_id=r[9],
+                    technology_role=r[10],
+                    employment_type=r[11],
+                    work_mode=r[12],
+                    posted_date=r[13],
+                    salary_min=r[14],
+                    salary_max=r[15],
+                    salary_currency=r[16],
+                    salary_period=r[17],
+                    job_url=r[18],
+                    first_seen_at=r[19],
+                    consecutive_missing_runs=int(r[20] or 0),
+                    expired_at=r[21],
                 )
                 for r in cur.fetchall()
             }
+
+    def update_existing_jobs_batch(
+        self, updates: list[dict[str, Any]], *, batch_size: int = 250
+    ) -> None:
+        if not updates:
+            return
+        has_url = self.supports_job_url_column()
+        has_lc = self.supports_lifecycle_columns()
+        chunk_size = max(1, batch_size)
+        with self._conn.cursor() as cur:
+            for start in range(0, len(updates), chunk_size):
+                chunk = updates[start : start + chunk_size]
+                for u in chunk:
+                    set_clauses = [
+                        "title = %s",
+                        "description = %s",
+                        "company_id = %s",
+                        "location_id = %s",
+                        "technology_role = %s",
+                        "employment_type = %s",
+                        "work_mode = %s",
+                        "posted_date = %s",
+                        "salary_min = %s",
+                        "salary_max = %s",
+                        "salary_currency = %s",
+                        "salary_period = %s",
+                        "dedup_hash = %s",
+                        "last_seen_at = GREATEST(last_seen_at, %s)",
+                        "is_active = CASE WHEN %s THEN TRUE ELSE is_active END",
+                    ]
+                    params: list[Any] = [
+                        u["title"][:300],
+                        u["description"],
+                        u["company_id"],
+                        u["location_id"],
+                        u["technology_role"][:100],
+                        u["employment_type"][:50],
+                        u["work_mode"],
+                        u["posted_date"],
+                        u["salary_min"],
+                        u["salary_max"],
+                        u["salary_currency"],
+                        u["salary_period"],
+                        u["dedup_hash"],
+                        u["last_seen_at"],
+                        bool(u.get("reactivate", False)),
+                    ]
+                    if has_url:
+                        set_clauses.append("job_url = %s")
+                        params.append(u.get("job_url"))
+                    if has_lc:
+                        set_clauses.extend(
+                            [
+                                "consecutive_missing_runs = 0",
+                                "expired_at = CASE WHEN %s THEN NULL ELSE expired_at END",
+                                "last_lifecycle_event = CASE WHEN %s THEN 'reactivated' ELSE 'updated' END",
+                                "last_lifecycle_at = %s",
+                            ]
+                        )
+                        params.extend(
+                            [
+                                bool(u.get("reactivate", False)),
+                                bool(u.get("reactivate", False)),
+                                u["last_seen_at"],
+                            ]
+                        )
+                    params.append(u["job_id"])
+                    cur.execute(
+                        f"UPDATE job_postings SET {', '.join(set_clauses)} WHERE job_id = %s",
+                        tuple(params),
+                    )
 
     def refresh_job_observations_batch(
         self, updates: list[tuple[int, datetime, bool]], *, batch_size: int = 500
     ) -> None:
         if not updates:
+            return
+        has_lc = self.supports_lifecycle_columns()
+        chunk_size = max(1, batch_size)
+        with self._conn.cursor() as cur:
+            for start in range(0, len(updates), chunk_size):
+                chunk = updates[start : start + chunk_size]
+                if has_lc:
+                    cur.executemany(
+                        "UPDATE job_postings "
+                        "SET last_seen_at = GREATEST(last_seen_at, %s), "
+                        "    is_active = CASE WHEN %s THEN TRUE ELSE is_active END, "
+                        "    consecutive_missing_runs = 0, "
+                        "    expired_at = CASE WHEN %s THEN NULL ELSE expired_at END, "
+                        "    last_lifecycle_event = CASE WHEN %s THEN 'reactivated' ELSE 'refreshed' END, "
+                        "    last_lifecycle_at = %s "
+                        "WHERE job_id = %s",
+                        [
+                            (seen_at, reactivate, reactivate, reactivate, seen_at, job_id)
+                            for job_id, seen_at, reactivate in chunk
+                        ],
+                    )
+                else:
+                    cur.executemany(
+                        "UPDATE job_postings "
+                        "SET last_seen_at = GREATEST(last_seen_at, %s), "
+                        "    is_active = CASE WHEN %s THEN TRUE ELSE is_active END "
+                        "WHERE job_id = %s",
+                        [(seen_at, reactivate, job_id) for job_id, seen_at, reactivate in chunk],
+                    )
+
+    def increment_missing_runs_batch(
+        self, updates: list[tuple[int, int, datetime]], *, batch_size: int = 500
+    ) -> None:
+        if not updates or not self.supports_lifecycle_columns():
             return
         chunk_size = max(1, batch_size)
         with self._conn.cursor() as cur:
@@ -605,24 +854,43 @@ class PsycopgCoreRepository(CoreRepository):
                 chunk = updates[start : start + chunk_size]
                 cur.executemany(
                     "UPDATE job_postings "
-                    "SET last_seen_at = GREATEST(last_seen_at, %s), "
-                    "    is_active = CASE WHEN %s THEN TRUE ELSE is_active END "
-                    "WHERE job_id = %s",
-                    [(seen_at, reactivate, job_id) for job_id, seen_at, reactivate in chunk],
+                    "SET consecutive_missing_runs = %s, "
+                    "    last_lifecycle_event = 'missing_complete_run', "
+                    "    last_lifecycle_at = %s "
+                    "WHERE job_id = %s AND is_active = TRUE",
+                    [(missing_cnt, checked_at, job_id) for job_id, missing_cnt, checked_at in chunk],
                 )
 
-    def expire_jobs_batch(self, job_ids: list[int], *, batch_size: int = 1000) -> int:
+    def expire_jobs_batch(
+        self,
+        job_ids: list[int],
+        *,
+        expired_at: datetime | None = None,
+        batch_size: int = 1000,
+    ) -> int:
         if not job_ids:
             return 0
+        has_lc = self.supports_lifecycle_columns()
         chunk_size = max(1, batch_size)
         total_updated = 0
         with self._conn.cursor() as cur:
             for start in range(0, len(job_ids), chunk_size):
                 chunk = job_ids[start : start + chunk_size]
-                cur.execute(
-                    "UPDATE job_postings SET is_active = FALSE "
-                    "WHERE job_id = ANY(%s) AND is_active = TRUE",
-                    (chunk,),
-                )
+                if has_lc:
+                    cur.execute(
+                        "UPDATE job_postings "
+                        "SET is_active = FALSE, "
+                        "    expired_at = COALESCE(expired_at, %s), "
+                        "    last_lifecycle_event = 'expired', "
+                        "    last_lifecycle_at = %s "
+                        "WHERE job_id = ANY(%s) AND is_active = TRUE",
+                        (expired_at or datetime.now(timezone.utc), expired_at or datetime.now(timezone.utc), chunk),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE job_postings SET is_active = FALSE "
+                        "WHERE job_id = ANY(%s) AND is_active = TRUE",
+                        (chunk,),
+                    )
                 total_updated += cur.rowcount or 0
         return total_updated

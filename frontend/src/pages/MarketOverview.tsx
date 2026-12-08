@@ -15,6 +15,7 @@ import ErrorState from '../components/common/ErrorState';
 import EmptyState from '../components/common/EmptyState';
 import DataTable from '../components/common/DataTable';
 import GlobalFilterBar from '../components/common/GlobalFilterBar';
+import DataFreshnessIndicator from '../components/common/DataFreshnessIndicator';
 import HorizontalSkillBarChart from '../components/charts/HorizontalSkillBarChart';
 import DonutChartCard from '../components/charts/DonutChartCard';
 import LocationBarChart from '../components/charts/LocationBarChart';
@@ -155,6 +156,11 @@ export default function MarketOverview() {
       <PageHeader
         title="Market Overview"
         description="Live snapshot-backed tech job market intelligence served from the FastAPI Analytics API"
+        rightSlot={
+          !loading && !error && overview ? (
+            <DataFreshnessIndicator freshness={overview.freshness} />
+          ) : undefined
+        }
       />
 
       <GlobalFilterBar

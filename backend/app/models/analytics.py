@@ -26,6 +26,7 @@ class SourceFreshnessItem(BaseModel):
 class FreshnessMetadata(BaseModel):
     snapshot_dates_available: int
     latest_etl_run_at: datetime | None = None
+    latest_etl_status: str | None = None
     sources: list[SourceFreshnessItem] = Field(default_factory=list)
 
 

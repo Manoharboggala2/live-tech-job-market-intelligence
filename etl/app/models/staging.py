@@ -39,6 +39,7 @@ class ETLSourceLogRecord(BaseModel):
     status: SourceLogStatus = SourceLogStatus.RUNNING
     records_extracted: int = 0
     records_rejected: int = 0
+    retry_count: int = 0
     error_message: str | None = None
     completeness: RunCompleteness = RunCompleteness.COMPLETE
 

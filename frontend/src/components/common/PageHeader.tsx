@@ -1,13 +1,19 @@
+import type { ReactNode } from 'react';
+
 interface PageHeaderProps {
   title: string;
   description: string;
+  rightSlot?: ReactNode;
 }
 
-export default function PageHeader({ title, description }: PageHeaderProps) {
+export default function PageHeader({ title, description, rightSlot }: PageHeaderProps) {
   return (
-    <div className="mb-6">
-      <h1 className="text-2xl font-bold text-gray-900">{title}</h1>
-      <p className="text-sm text-gray-500 mt-1">{description}</p>
+    <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div>
+        <h1 className="text-2xl font-bold text-gray-900">{title}</h1>
+        <p className="text-sm text-gray-500 mt-1">{description}</p>
+      </div>
+      {rightSlot && <div className="sm:flex-shrink-0">{rightSlot}</div>}
     </div>
   );
 }

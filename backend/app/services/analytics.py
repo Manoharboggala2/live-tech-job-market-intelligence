@@ -93,6 +93,7 @@ class AnalyticsService:
             freshness=FreshnessMetadata(
                 snapshot_dates_available=data["snapshot_dates_available"],
                 latest_etl_run_at=data["latest_etl_run_at"],
+                latest_etl_status=data.get("latest_etl_status"),
                 sources=[SourceFreshnessItem(**r) for r in data["source_freshness"]],
             ),
         )

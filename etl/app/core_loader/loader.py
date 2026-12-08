@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from app.core.logging import get_etl_logger
 from app.core_loader.models import (
@@ -60,6 +60,9 @@ class CoreLoader:
         skip_same_source_duplicate_hashes: bool = False,
         skip_cross_source_duplicates: bool = False,
         prefer_ats_precedence: bool = False,
+        include_unknown_roles: bool = True,
+        update_existing_changed_fields: bool = False,
+        availability_checker: Callable[[str | None], bool | None] | None = None,
     ) -> CoreLoadReport:
         """Execute staging-to-core mapping and lifecycle updates in dry-run or live mode."""
         if batch_size < 1:
@@ -81,6 +84,9 @@ class CoreLoader:
 
         companies_cache = self._repo.fetch_existing_companies()
         locations_cache = self._repo.fetch_existing_locations()
+        location_country_by_id = {
+            loc.location_id: (loc.country_code or "XX") for loc in locations_cache.values()
+        }
         skills_cache = self._repo.fetch_existing_skills()
         existing_job_states = self._repo.fetch_existing_job_states()
         existing_hashes = self._repo.fetch_existing_dedup_hashes()
@@ -90,8 +96,116 @@ class CoreLoader:
         seen_skills_inserted: set[str] = set()
         temp_id = {"company": -1, "location": -1, "skill": -1, "job": -1}
         pending_refreshes: dict[int, tuple[datetime, bool]] = {}
+        pending_updates: dict[int, dict[str, Any]] = {}
+        pending_update_skills: list[tuple[int, int, Decimal]] = []
         pending_job_buffer: list[tuple[dict[str, Any], list[int], tuple[str, str], datetime, str]] = []
         pending_buffer_keys: set[tuple[str, str]] = set()
+
+        def _ensure_company(company_name: str, norm_co: str) -> int:
+            if norm_co in companies_cache:
+                cid = companies_cache[norm_co].company_id
+                report.companies_reused.append(norm_co)
+                return cid
+            if dry_run:
+                temp_id["company"] -= 1
+                cid = temp_id["company"]
+            else:
+                cid = self._repo.insert_company(company_name, norm_co)
+            companies_cache[norm_co] = ExistingCompany(cid, company_name, norm_co)
+            if norm_co not in seen_companies_inserted:
+                seen_companies_inserted.add(norm_co)
+                report.companies_inserted.append(norm_co)
+            return cid
+
+        def _ensure_location(canonical: Any) -> int:
+            loc_key = (
+                canonical.country_code,
+                canonical.country_name,
+                canonical.city,
+                canonical.region,
+                canonical.work_mode.value,
+            )
+            loc_summary = (
+                canonical.country_code,
+                canonical.city,
+                canonical.region,
+                canonical.work_mode.value,
+            )
+            if loc_key in locations_cache:
+                lid = locations_cache[loc_key].location_id
+                report.locations_reused.append(loc_summary)
+                return lid
+            if dry_run:
+                temp_id["location"] -= 1
+                lid = temp_id["location"]
+            else:
+                lid = self._repo.insert_location(
+                    canonical.raw_location,
+                    canonical.country_code,
+                    canonical.country_name,
+                    canonical.city,
+                    canonical.region,
+                    canonical.work_mode.value,
+                )
+            locations_cache[loc_key] = ExistingLocation(
+                lid,
+                canonical.country_code,
+                canonical.country_name,
+                canonical.city,
+                canonical.region,
+                canonical.work_mode.value,
+            )
+            location_country_by_id[lid] = canonical.country_code or "XX"
+            if loc_key not in seen_locations_inserted:
+                seen_locations_inserted.add(loc_key)
+                report.locations_inserted.append(loc_summary)
+            return lid
+
+        def _extract_canonical_skills(
+            raw_payload: dict[str, Any], description: str | None
+        ) -> tuple[list[str], Any, Any]:
+            raw_skills = (
+                raw_payload.get("skills")
+                if isinstance(raw_payload.get("skills"), list)
+                else raw_payload.get("tags")
+            )
+            explicit_skills = (
+                [str(s) for s in raw_skills] if isinstance(raw_skills, list) else []
+            )
+            if extract_skills_from_description:
+                ext_res = extract_skills(
+                    explicit_skills=explicit_skills,
+                    description=description,
+                    supplement_from_description=supplement_skills_from_description,
+                )
+                return ext_res.skills, ext_res.classified_explicit, ext_res
+            skill_cls = classify_skill_tags(explicit_skills)
+            return skill_cls.technical_skills, skill_cls, None
+
+        def _ensure_skills(skill_names: list[str]) -> list[int]:
+            sids: list[int] = []
+            seen_job_sids: set[int] = set()
+            for skill_name in skill_names:
+                skey = skill_name.lower()
+                if skey in skills_cache:
+                    sid = skills_cache[skey].skill_id
+                    report.skills_reused.append(skills_cache[skey].name)
+                else:
+                    if dry_run:
+                        temp_id["skill"] -= 1
+                        sid = temp_id["skill"]
+                    else:
+                        sid = self._repo.insert_skill(skill_name)
+                    skills_cache[skey] = ExistingSkill(sid, skill_name, None)
+                    if skey not in seen_skills_inserted:
+                        seen_skills_inserted.add(skey)
+                        report.skills_inserted.append(skill_name)
+                if sid in seen_job_sids:
+                    report.duplicate_job_skill_prevented += 1
+                else:
+                    seen_job_sids.add(sid)
+                    sids.append(sid)
+            return sids
 
         def _flush_job_buffer() -> None:
             if not pending_job_buffer:
@@ -141,7 +255,171 @@ class CoreLoader:
                     state = existing_job_states[job_key]
                     reactivate = (not state.is_active) and cfg.reactivate_inactive
                     should_refresh = stg.fetched_at > state.last_seen_at or reactivate
-                    if should_refresh:
+                    updated_existing = False
+
+                    if update_existing_changed_fields and state.title is not None:
+                        try:
+                            raw_upd = RawJobRecord(
+                                source_name=stg.source_name,
+                                source_job_id=stg.source_job_id,
+                                raw_payload=stg.raw_payload,
+                                fetched_at=stg.fetched_at,
+                            )
+                            cand = self._normalizer.normalize(raw_upd)
+                            if normalize_roles:
+                                r_cls = classify_role(cand.title, cand.source_role, cand.description)
+                                cand.technology_role = r_cls.canonical_role
+                            cand.skills, _upd_skill_cls, _upd_ext = _extract_canonical_skills(
+                                stg.raw_payload, cand.description
+                            )
+
+                            if self._validator.validate(cand).is_valid:
+                                new_cid = _ensure_company(cand.company_name, cand.company_normalized_name)
+                                new_lid = _ensure_location(cand)
+                                new_sids = _ensure_skills(cand.skills)
+                                new_hash = compute_dedup_hash(cand)
+
+                                merged_title = cand.title.strip() if cand.title and cand.title.strip() else state.title
+                                merged_desc = (
+                                    cand.description
+                                    if (cand.description and cand.description.strip())
+                                    else state.description
+                                )
+                                merged_cid = new_cid if new_cid is not None else state.company_id
+                                existing_cc = location_country_by_id.get(state.location_id or -1, "XX")
+                                if state.location_id is not None and existing_cc != "XX" and cand.country_code == "XX":
+                                    merged_lid = state.location_id
+                                else:
+                                    merged_lid = new_lid
+                                merged_role = (
+                                    cand.technology_role
+                                    if (
+                                        cand.technology_role != "Unknown"
+                                        or not state.technology_role
+                                        or state.technology_role == "Unknown"
+                                    )
+                                    else state.technology_role
+                                )
+                                merged_emp = (
+                                    cand.employment_type.value
+                                    if (
+                                        cand.employment_type.value != "Unknown"
+                                        or not state.employment_type
+                                        or state.employment_type == "Unknown"
+                                    )
+                                    else state.employment_type
+                                )
+                                merged_wm = (
+                                    cand.work_mode.value
+                                    if (
+                                        cand.work_mode.value != "unknown"
+                                        or not state.work_mode
+                                        or state.work_mode == "unknown"
+                                    )
+                                    else state.work_mode
+                                )
+                                merged_posted = cand.posted_date if cand.posted_date is not None else state.posted_date
+                                has_new_salary = cand.salary_min is not None or cand.salary_max is not None
+                                merged_sal_min = cand.salary_min if has_new_salary else state.salary_min
+                                merged_sal_max = cand.salary_max if has_new_salary else state.salary_max
+                                merged_sal_curr = cand.salary_currency if has_new_salary else state.salary_currency
+                                merged_sal_period = (
+                                    cand.salary_period.value
+                                    if (has_new_salary or not state.salary_period)
+                                    else state.salary_period
+                                )
+                                merged_url = (
+                                    cand.job_url
+                                    if (cand.job_url and cand.job_url.strip())
+                                    else state.job_url
+                                )
+
+                                field_changed = (
+                                    merged_title != state.title
+                                    or merged_desc != state.description
+                                    or (not dry_run and (merged_cid != state.company_id or merged_lid != state.location_id))
+                                    or merged_role != state.technology_role
+                                    or merged_emp != state.employment_type
+                                    or merged_wm != state.work_mode
+                                    or merged_posted != state.posted_date
+                                    or merged_sal_min != state.salary_min
+                                    or merged_sal_max != state.salary_max
+                                    or merged_sal_curr != state.salary_currency
+                                    or merged_sal_period != state.salary_period
+                                    or merged_url != state.job_url
+                                )
+                                if field_changed:
+                                    new_seen = max(state.last_seen_at, stg.fetched_at)
+                                    pending_updates[state.job_id] = {
+                                        "job_id": state.job_id,
+                                        "title": merged_title,
+                                        "description": merged_desc,
+                                        "company_id": merged_cid,
+                                        "location_id": merged_lid,
+                                        "technology_role": merged_role,
+                                        "employment_type": merged_emp,
+                                        "work_mode": merged_wm,
+                                        "posted_date": merged_posted,
+                                        "salary_min": merged_sal_min,
+                                        "salary_max": merged_sal_max,
+                                        "salary_currency": merged_sal_curr,
+                                        "salary_period": merged_sal_period,
+                                        "job_url": merged_url,
+                                        "dedup_hash": new_hash or state.dedup_hash,
+                                        "last_seen_at": new_seen,
+                                        "reactivate": reactivate,
+                                    }
+                                    if new_sids:
+                                        for sid in new_sids:
+                                            pending_update_skills.append((state.job_id, sid, Decimal("1.00")))
+                                    report.job_postings_updated.append(job_key)
+                                    existing_job_states[job_key] = ExistingJobState(
+                                        job_id=state.job_id,
+                                        source_name=state.source_name,
+                                        source_job_id=state.source_job_id,
+                                        last_seen_at=new_seen,
+                                        is_active=True if reactivate else state.is_active,
+                                        dedup_hash=new_hash or state.dedup_hash,
+                                        title=merged_title,
+                                        description=merged_desc,
+                                        company_id=merged_cid,
+                                        location_id=merged_lid,
+                                        technology_role=merged_role,
+                                        employment_type=merged_emp,
+                                        work_mode=merged_wm,
+                                        posted_date=merged_posted,
+                                        salary_min=merged_sal_min,
+                                        salary_max=merged_sal_max,
+                                        salary_currency=merged_sal_curr,
+                                        salary_period=merged_sal_period,
+                                        job_url=merged_url,
+                                        first_seen_at=state.first_seen_at,
+                                        consecutive_missing_runs=0,
+                                        expired_at=None if reactivate else state.expired_at,
+                                    )
+                                    report.lifecycle_decisions.append(
+                                        LifecycleDecision(
+                                            stg.source_name,
+                                            stg.source_job_id,
+                                            "reactivate" if reactivate else "update",
+                                            "Existing job source metadata updated safely preserving first_seen_at",
+                                        )
+                                    )
+                                    if reactivate:
+                                        report.job_postings_reactivated.append(job_key)
+                                    updated_existing = True
+                        except Exception as exc:
+                            report.mapping_errors.append(
+                                CoreExclusion(
+                                    stg_id=stg.stg_id,
+                                    source_name=stg.source_name,
+                                    source_job_id=stg.source_job_id,
+                                    reason=f"Incremental update error: {type(exc).__name__}",
+                                )
+                            )
+                            updated_existing = False
+
+                    if not updated_existing and should_refresh:
                         new_seen = max(state.last_seen_at, stg.fetched_at)
                         prev_pending = pending_refreshes.get(state.job_id)
                         if prev_pending is not None:
@@ -155,6 +433,22 @@ class CoreLoader:
                             last_seen_at=new_seen,
                             is_active=True if reactivate else state.is_active,
                             dedup_hash=state.dedup_hash,
+                            title=state.title,
+                            description=state.description,
+                            company_id=state.company_id,
+                            location_id=state.location_id,
+                            technology_role=state.technology_role,
+                            employment_type=state.employment_type,
+                            work_mode=state.work_mode,
+                            posted_date=state.posted_date,
+                            salary_min=state.salary_min,
+                            salary_max=state.salary_max,
+                            salary_currency=state.salary_currency,
+                            salary_period=state.salary_period,
+                            job_url=state.job_url,
+                            first_seen_at=state.first_seen_at,
+                            consecutive_missing_runs=0,
+                            expired_at=None if reactivate else state.expired_at,
                         )
                         if reactivate:
                             report.job_postings_reactivated.append(job_key)
@@ -210,23 +504,22 @@ class CoreLoader:
                                 )
                             )
                             continue
+                        if not include_unknown_roles and role_cls.category == RoleCategory.UNKNOWN:
+                            report.unknown_role_excluded_count += 1
+                            report.excluded_records.append(
+                                CoreExclusion(
+                                    stg_id=stg.stg_id,
+                                    source_name=stg.source_name,
+                                    source_job_id=stg.source_job_id,
+                                    reason=f"Excluded unvetted unknown role ({role_cls.reason}): {canonical.title}",
+                                )
+                            )
+                            continue
 
-                    raw_skills = (
-                        stg.raw_payload.get("skills")
-                        if isinstance(stg.raw_payload.get("skills"), list)
-                        else stg.raw_payload.get("tags")
+                    canonical.skills, skill_cls, ext_res = _extract_canonical_skills(
+                        stg.raw_payload, canonical.description
                     )
-                    explicit_skills = (
-                        [str(s) for s in raw_skills] if isinstance(raw_skills, list) else []
-                    )
-                    if extract_skills_from_description:
-                        ext_res = extract_skills(
-                            explicit_skills=explicit_skills,
-                            description=canonical.description,
-                            supplement_from_description=supplement_skills_from_description,
-                        )
-                        skill_cls = ext_res.classified_explicit
-                        canonical.skills = ext_res.skills
+                    if extract_skills_from_description and ext_res is not None:
                         if not canonical.skills:
                             report.jobs_with_zero_skills += 1
                         else:
@@ -244,8 +537,6 @@ class CoreLoader:
                                 report.jobs_with_supplemented_skills += 1
                                 report.skills_from_supplementation_count += desc_n
                     else:
-                        skill_cls = classify_skill_tags(explicit_skills)
-                        canonical.skills = skill_cls.technical_skills
                         if not canonical.skills:
                             report.jobs_with_zero_skills += 1
                         else:
@@ -330,63 +621,10 @@ class CoreLoader:
 
                 # 1. Company mapping
                 norm_co = canonical.company_normalized_name
-                if norm_co in companies_cache:
-                    company_id = companies_cache[norm_co].company_id
-                    report.companies_reused.append(norm_co)
-                else:
-                    if dry_run:
-                        temp_id["company"] -= 1
-                        company_id = temp_id["company"]
-                    else:
-                        company_id = self._repo.insert_company(canonical.company_name, norm_co)
-                    companies_cache[norm_co] = ExistingCompany(
-                        company_id, canonical.company_name, norm_co
-                    )
-                    if norm_co not in seen_companies_inserted:
-                        seen_companies_inserted.add(norm_co)
-                        report.companies_inserted.append(norm_co)
+                company_id = _ensure_company(canonical.company_name, norm_co)
 
                 # 2. Location mapping (includes region; never fabricates city/country)
-                loc_key = (
-                    canonical.country_code,
-                    canonical.country_name,
-                    canonical.city,
-                    canonical.region,
-                    canonical.work_mode.value,
-                )
-                loc_summary = (
-                    canonical.country_code,
-                    canonical.city,
-                    canonical.region,
-                    canonical.work_mode.value,
-                )
-                if loc_key in locations_cache:
-                    location_id = locations_cache[loc_key].location_id
-                    report.locations_reused.append(loc_summary)
-                else:
-                    if dry_run:
-                        temp_id["location"] -= 1
-                        location_id = temp_id["location"]
-                    else:
-                        location_id = self._repo.insert_location(
-                            canonical.raw_location,
-                            canonical.country_code,
-                            canonical.country_name,
-                            canonical.city,
-                            canonical.region,
-                            canonical.work_mode.value,
-                        )
-                    locations_cache[loc_key] = ExistingLocation(
-                        location_id,
-                        canonical.country_code,
-                        canonical.country_name,
-                        canonical.city,
-                        canonical.region,
-                        canonical.work_mode.value,
-                    )
-                    if loc_key not in seen_locations_inserted:
-                        seen_locations_inserted.add(loc_key)
-                        report.locations_inserted.append(loc_summary)
+                location_id = _ensure_location(canonical)
 
                 if (
                     canonical.raw_location
@@ -398,28 +636,7 @@ class CoreLoader:
                     )
 
                 # 3. Skills mapping (technical skills only)
-                skill_ids: list[int] = []
-                seen_job_skill_ids: set[int] = set()
-                for skill_name in canonical.skills:
-                    skey = skill_name.lower()
-                    if skey in skills_cache:
-                        sid = skills_cache[skey].skill_id
-                        report.skills_reused.append(skills_cache[skey].name)
-                    else:
-                        if dry_run:
-                            temp_id["skill"] -= 1
-                            sid = temp_id["skill"]
-                        else:
-                            sid = self._repo.insert_skill(skill_name)
-                        skills_cache[skey] = ExistingSkill(sid, skill_name, None)
-                        if skey not in seen_skills_inserted:
-                            seen_skills_inserted.add(skey)
-                            report.skills_inserted.append(skill_name)
-                    if sid in seen_job_skill_ids:
-                        report.duplicate_job_skill_prevented += 1
-                    else:
-                        seen_job_skill_ids.add(sid)
-                        skill_ids.append(sid)
+                skill_ids = _ensure_skills(canonical.skills)
 
                 # 4. Job posting mapping (batched in live mode, simulated in dry-run)
                 if dry_run:
@@ -494,14 +711,24 @@ class CoreLoader:
             if not dry_run:
                 _flush_job_buffer()
 
-            # 6. Batch refresh re-observed jobs
+            # 6. Batch refresh and incremental update re-observed jobs
+            if not dry_run and pending_updates:
+                self._repo.update_existing_jobs_batch(
+                    list(pending_updates.values()), batch_size=batch_size
+                )
+            if not dry_run and pending_update_skills:
+                self._repo.insert_job_skills_bulk(
+                    pending_update_skills, batch_size=max(batch_size * 4, 1000)
+                )
             if not dry_run and pending_refreshes:
                 self._repo.refresh_job_observations_batch(
                     [(jid, seen_at, reactivate) for jid, (seen_at, reactivate) in pending_refreshes.items()]
                 )
 
-            # 7. Source-scoped expiry evaluation (strictly gated on complete, non-empty runs)
+            # 7. Source-scoped expiry evaluation (strictly gated on complete, non-empty runs & consecutive threshold)
             pending_expiry_ids: list[int] = []
+            pending_expiry_at: datetime | None = None
+            pending_missing_increments: list[tuple[int, int, datetime]] = []
             if cfg.enable_expiry and source_observations:
                 for source_name, obs in source_observations.items():
                     active_for_source = [
@@ -530,23 +757,50 @@ class CoreLoader:
                             )
                         continue
 
+                    min_missing_threshold = max(1, cfg.consecutive_missing_threshold)
                     for st in active_for_source:
                         if st.source_job_id in obs.observed_job_ids:
                             continue
                         age_days = (obs.observed_at - st.last_seen_at).total_seconds() / 86400.0
-                        if age_days >= cfg.expiry_after_days:
+                        new_missing_count = st.consecutive_missing_runs + 1
+                        if new_missing_count >= min_missing_threshold and age_days >= cfg.expiry_after_days:
+                            if cfg.verify_before_expiry and availability_checker is not None:
+                                live_ok = availability_checker(st.job_url)
+                                if live_ok is True:
+                                    report.expiry_verification_live_protected += 1
+                                    reason = (
+                                        f"Protected: availability check verified job still active "
+                                        f"(missing={new_missing_count}, age={age_days:.1f}d)"
+                                    )
+                                    report.job_postings_protected_from_expiry.append(
+                                        (st.source_name, st.source_job_id, reason)
+                                    )
+                                    report.lifecycle_decisions.append(
+                                        LifecycleDecision(st.source_name, st.source_job_id, "protected", reason)
+                                    )
+                                    continue
+
                             pending_expiry_ids.append(st.job_id)
+                            pending_expiry_at = obs.observed_at
                             report.job_postings_expired.append((st.source_name, st.source_job_id))
                             report.lifecycle_decisions.append(
                                 LifecycleDecision(
                                     st.source_name,
                                     st.source_job_id,
                                     "expire",
-                                    f"Missing from complete '{source_name}' run for {age_days:.1f}d (>= {cfg.expiry_after_days}d)",
+                                    (
+                                        f"Missing from {new_missing_count}/{min_missing_threshold} complete "
+                                        f"'{source_name}' run(s) for {age_days:.1f}d (>= {cfg.expiry_after_days}d)"
+                                    ),
                                 )
                             )
                         else:
-                            reason = f"Protected: within grace window ({age_days:.1f}d < {cfg.expiry_after_days}d)"
+                            pending_missing_increments.append((st.job_id, new_missing_count, obs.observed_at))
+                            report.expiry_candidates_incremented += 1
+                            reason = (
+                                f"Protected: missing_runs={new_missing_count}/{min_missing_threshold}, "
+                                f"age={age_days:.1f}d/{cfg.expiry_after_days}d"
+                            )
                             report.job_postings_protected_from_expiry.append(
                                 (st.source_name, st.source_job_id, reason)
                             )
@@ -554,8 +808,10 @@ class CoreLoader:
                                 LifecycleDecision(st.source_name, st.source_job_id, "protected", reason)
                             )
 
+            if not dry_run and pending_missing_increments:
+                self._repo.increment_missing_runs_batch(pending_missing_increments)
             if not dry_run and pending_expiry_ids:
-                self._repo.expire_jobs_batch(pending_expiry_ids)
+                self._repo.expire_jobs_batch(pending_expiry_ids, expired_at=pending_expiry_at)
 
         if not dry_run and self._conn is not None:
             with self._conn.transaction():
