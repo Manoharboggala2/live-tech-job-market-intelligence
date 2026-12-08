@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.analytics import router as analytics_router
 from app.api.health import router as health_router
+from app.api.jobs import router as jobs_router
 from app.core.cache import analytics_cache
 from app.core.config import get_settings
 from app.core.database import DatabaseUnavailableError, db_manager
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(analytics_router)
+    app.include_router(jobs_router)
     return app
 
 

@@ -4,6 +4,7 @@ import { useBackendStatus } from '../../context/BackendStatusContext';
 
 const pageTitles: Record<string, string> = {
   '/market-overview': 'Market Overview',
+  '/jobs': 'Job Explorer',
   '/skill-explorer': 'Skill Intelligence',
   '/remote-intelligence': 'Location Intelligence',
   '/company-intelligence': 'Company Intelligence',
@@ -15,7 +16,9 @@ const pageTitles: Record<string, string> = {
 
 export default function TopNav() {
   const location = useLocation();
-  const title = pageTitles[location.pathname] || 'Dashboard';
+  const title = location.pathname.startsWith('/jobs/')
+    ? 'Job Details'
+    : pageTitles[location.pathname] || 'Dashboard';
   const { status } = useBackendStatus();
 
   return (

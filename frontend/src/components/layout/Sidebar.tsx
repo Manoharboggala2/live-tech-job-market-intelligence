@@ -1,6 +1,7 @@
 import { NavLink, useLocation } from 'react-router-dom';
 import {
   BarChart3,
+  Briefcase,
   Search,
   Globe,
   Building2,
@@ -13,6 +14,7 @@ import { useState } from 'react';
 
 const navItems = [
   { label: 'Market Overview', path: '/market-overview', icon: BarChart3 },
+  { label: 'Job Explorer', path: '/jobs', icon: Briefcase },
   { label: 'Skill Intelligence', path: '/skill-explorer', icon: Search },
   { label: 'Location Intelligence', path: '/remote-intelligence', icon: Globe },
   { label: 'Company Intelligence', path: '/company-intelligence', icon: Building2 },
