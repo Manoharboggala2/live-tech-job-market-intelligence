@@ -1,10 +1,10 @@
-# Phase 26.1 — Six-Hourly Automated Job Collection Pipeline.
+# Phase 26.6 — Six-Hourly Automated & Controlled Manual Job Collection Pipeline.
 # Scheduled collection runs every 6 hours at 00:00, 06:00, 12:00, and 18:00 UTC
 # (05:30 AM, 11:30 AM, 05:30 PM, and 11:30 PM IST) and remains INACTIVE unless
 # repository variable ENABLE_DAILY_JOB_COLLECTION == 'true' is explicitly configured.
-# Manual dry-run works while production collection is disabled.
-# Manual live execution requires BOTH ENABLE_DAILY_JOB_COLLECTION == 'true'
-# and confirm_live_execution == 'LIVE_COLLECTION_CONFIRMED'.
+# Manual dry-run (workflow_dispatch, dry_run=true) works while both variables are 'false'.
+# Manual live execution (workflow_dispatch, dry_run=false) requires BOTH
+# ALLOW_MANUAL_LIVE_COLLECTION == 'true' AND confirm_live_execution == 'LIVE_COLLECTION_CONFIRMED'.
 name: Daily Job Collection
 
 on:
@@ -65,6 +65,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           ENABLE_DAILY: ${{ vars.ENABLE_DAILY_JOB_COLLECTION }}
+          ALLOW_MANUAL_LIVE: ${{ vars.ALLOW_MANUAL_LIVE_COLLECTION }}
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
           CONFIRM_LIVE_INPUT: ${{ inputs.confirm_live_execution }}
           HAS_DB_SECRET: ${{ secrets.NEON_DATABASE_URL != '' }}
@@ -76,16 +77,16 @@ jobs:
 
           if [ "$EVENT_NAME" = "schedule" ]; then
             if [ "$ENABLE_DAILY" != "true" ]; then
-              echo "::error::Scheduled daily collection is disabled (ENABLE_DAILY_JOB_COLLECTION != 'true')."
+              echo "::error::Scheduled collection is disabled (ENABLE_DAILY_JOB_COLLECTION != 'true')."
               exit 1
             fi
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN_INPUT" = "false" ]; then
-            if [ "$ENABLE_DAILY" != "true" ]; then
-              echo "::error::Live collection blocked because ENABLE_DAILY_JOB_COLLECTION != 'true'."
+            if [ "$ALLOW_MANUAL_LIVE" != "true" ]; then
+              echo "::error::Manual live collection blocked because ALLOW_MANUAL_LIVE_COLLECTION != 'true'."
               exit 1
             fi
             if [ "$CONFIRM_LIVE_INPUT" != "LIVE_COLLECTION_CONFIRMED" ]; then
-              echo "::error::Live collection requires confirm_live_execution == 'LIVE_COLLECTION_CONFIRMED'."
+              echo "::error::Manual live collection requires confirm_live_execution == 'LIVE_COLLECTION_CONFIRMED'."
               exit 1
             fi
           fi

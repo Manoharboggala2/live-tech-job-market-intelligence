@@ -365,10 +365,130 @@ def test_daily_collection_github_workflow_safety_contract() -> None:
     job = wf["jobs"]["daily-job-collection"]
     assert "ENABLE_DAILY_JOB_COLLECTION == 'true'" in job["if"]
     assert "workflow_dispatch" in job["if"]
+    assert "ALLOW_MANUAL_LIVE_COLLECTION" not in job["if"]
     assert job["timeout-minutes"] >= 20
+    assert triggers["workflow_dispatch"]["inputs"]["enable_expiry"]["default"] is False
+
+    gate_step = next(s for s in job["steps"] if s["name"] == "Validate execution safety gates")
+    assert gate_step["env"]["ENABLE_DAILY"] == "${{ vars.ENABLE_DAILY_JOB_COLLECTION }}"
+    assert gate_step["env"]["ALLOW_MANUAL_LIVE"] == "${{ vars.ALLOW_MANUAL_LIVE_COLLECTION }}"
+    gate_script = gate_step["run"]
+    assert 'if [ "$ALLOW_MANUAL_LIVE" != "true" ]' in gate_script
+    assert 'if [ "$CONFIRM_LIVE_INPUT" != "LIVE_COLLECTION_CONFIRMED" ]' in gate_script
+    assert 'if [ "$ENABLE_DAILY" != "true" ]' in gate_script
+
     full_text = wf_path.read_text(encoding="utf-8")
     assert "LIVE_COLLECTION_CONFIRMED" in full_text
+    assert "--require-live-if-scheduled" in full_text
     assert "analytics_loader" not in full_text
+
+
+def _evaluate_workflow_gate(
+    *,
+    event_name: str,
+    enable_daily: str,
+    allow_manual_live: str,
+    dry_run: bool,
+    confirm_live: str,
+    has_db_secret: bool = True,
+) -> tuple[bool, str]:
+    """Mirror the exact job-level `if:` + `Validate execution safety gates` rules in daily-job-collection.yml."""
+    job_runs = event_name == "workflow_dispatch" or enable_daily == "true"
+    if not job_runs:
+        return False, "skipped_by_job_if"
+    if not has_db_secret:
+        return False, "missing_db_secret"
+    if event_name == "schedule":
+        if enable_daily != "true":
+            return False, "scheduled_disabled"
+        return True, "scheduled_live"
+    if event_name == "workflow_dispatch" and not dry_run:
+        if allow_manual_live != "true":
+            return False, "manual_live_disabled"
+        if confirm_live != "LIVE_COLLECTION_CONFIRMED":
+            return False, "missing_confirmation"
+        return True, "manual_live"
+    return True, "manual_dry_run"
+
+
+def test_workflow_permission_separation_matrix() -> None:
+    wf_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "daily-job-collection.yml"
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    triggers = wf.get("on") if "on" in wf else wf.get(True)
+    job = wf["jobs"]["daily-job-collection"]
+
+    # Verify YAML actually matches the 7-case contract rules
+    assert triggers["schedule"] == [{"cron": "0 */6 * * *"}]
+    assert triggers["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
+    assert triggers["workflow_dispatch"]["inputs"]["enable_expiry"]["default"] is False
+    assert job["if"] == "${{ github.event_name == 'workflow_dispatch' || vars.ENABLE_DAILY_JOB_COLLECTION == 'true' }}"
+
+    # 1. Manual dry-run works with both variables false
+    ok, mode = _evaluate_workflow_gate(
+        event_name="workflow_dispatch",
+        enable_daily="false",
+        allow_manual_live="false",
+        dry_run=True,
+        confirm_live="",
+    )
+    assert (ok, mode) == (True, "manual_dry_run")
+
+    # 2. Manual live execution is blocked when manual approval variable is false (even if scheduled var is true!)
+    ok, reason = _evaluate_workflow_gate(
+        event_name="workflow_dispatch",
+        enable_daily="true",
+        allow_manual_live="false",
+        dry_run=False,
+        confirm_live="LIVE_COLLECTION_CONFIRMED",
+    )
+    assert (ok, reason) == (False, "manual_live_disabled")
+
+    # 3. Manual live execution requires BOTH explicit manual approval AND exact confirmation
+    ok_no_confirm, reason_no_confirm = _evaluate_workflow_gate(
+        event_name="workflow_dispatch",
+        enable_daily="false",
+        allow_manual_live="true",
+        dry_run=False,
+        confirm_live="wrong",
+    )
+    assert (ok_no_confirm, reason_no_confirm) == (False, "missing_confirmation")
+
+    ok_live, mode_live = _evaluate_workflow_gate(
+        event_name="workflow_dispatch",
+        enable_daily="false",
+        allow_manual_live="true",
+        dry_run=False,
+        confirm_live="LIVE_COLLECTION_CONFIRMED",
+    )
+    assert (ok_live, mode_live) == (True, "manual_live")
+
+    # 4. Scheduled collection is blocked when scheduled variable is false (even if manual var is true!)
+    ok_sched_off, reason_sched_off = _evaluate_workflow_gate(
+        event_name="schedule",
+        enable_daily="false",
+        allow_manual_live="true",
+        dry_run=False,
+        confirm_live="",
+    )
+    assert (ok_sched_off, reason_sched_off) == (False, "skipped_by_job_if")
+
+    # 5. Scheduled collection is permitted only when scheduled variable is true
+    ok_sched_on, mode_sched_on = _evaluate_workflow_gate(
+        event_name="schedule",
+        enable_daily="true",
+        allow_manual_live="false",
+        dry_run=False,
+        confirm_live="",
+    )
+    assert (ok_sched_on, mode_sched_on) == (True, "scheduled_live")
+
+    # 6. Manual live execution does not activate scheduled collection (`ALLOW_MANUAL_LIVE` absent from schedule gate)
+    gate_step = next(s for s in job["steps"] if s["name"] == "Validate execution safety gates")
+    schedule_branch = gate_step["run"].split('elif [ "$EVENT_NAME" = "workflow_dispatch" ]')[0]
+    assert "ALLOW_MANUAL_LIVE" not in schedule_branch
+
+    # 7. Lifecycle expiry stays disabled by default
+    assert triggers["workflow_dispatch"]["inputs"]["enable_expiry"]["default"] is False
 
 
 class _RecordingStagingWriter(InMemoryStagingWriter):
