@@ -73,6 +73,10 @@ def _to_summary_item(row: dict[str, Any]) -> JobSummaryItem:
         salary_period=(row.get("salary_period") or "").strip() or None,
         source_name=row["source_name"],
         job_url=_sanitize_http_url(row.get("job_url")),
+        experience_level=(row.get("experience_level") or "not_specified").strip(),
+        experience_classification_status=(row.get("experience_classification_status") or "not_specified").strip(),
+        experience_required_years_min=row.get("experience_required_years_min"),
+        experience_required_years_max=row.get("experience_required_years_max"),
         skills=[JobSkillBadge(**s) for s in row.get("skills", [])],
     )
 
@@ -97,6 +101,7 @@ class JobsService:
         employment_type: str | None = None,
         work_mode: str | None = None,
         source: str | None = None,
+        experience_level: str | None = None,
         posted_within_days: int | None = None,
         sort: str = "newest",
         page: int = 1,
@@ -111,6 +116,7 @@ class JobsService:
         norm_emp = employment_type.strip() if employment_type and employment_type.strip() else None
         norm_wm = work_mode.strip().lower() if work_mode and work_mode.strip() else None
         norm_src = source.strip().lower() if source and source.strip() else None
+        norm_exp = experience_level.strip().lower() if experience_level and experience_level.strip() else None
 
         data = await self._repo.search_jobs(
             q=norm_q,
@@ -123,6 +129,7 @@ class JobsService:
             employment_type=norm_emp,
             work_mode=norm_wm,
             source=norm_src,
+            experience_level=norm_exp,
             posted_within_days=posted_within_days,
             sort=sort,
             page=page,
@@ -149,6 +156,8 @@ class JobsService:
             is_active=bool(row["is_active"]),
             last_seen_at=row["last_seen_at"],
             company_website_url=_sanitize_http_url(row.get("company_website_url")),
+            experience_classification_reason=row.get("experience_classification_reason"),
+            experience_evidence=row.get("experience_evidence"),
         )
 
     async def get_filters(self) -> JobFiltersResponse:
@@ -167,6 +176,7 @@ class JobsService:
             employment_types=data["employment_types"],
             work_modes=data["work_modes"],
             sources=data["sources"],
+            experience_levels=[JobFilterOption(**e) for e in data.get("experience_levels", [])],
         )
         if self._cache is not None:
             self._cache.set("jobs:filters", result)

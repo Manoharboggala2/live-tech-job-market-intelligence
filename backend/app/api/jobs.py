@@ -119,6 +119,9 @@ async def list_jobs(
     employment_type: str | None = Query(default=None, min_length=1, max_length=50),
     work_mode: Literal["remote", "hybrid", "on_site", "unknown"] | None = Query(default=None),
     source: str | None = Query(default=None, min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_-]+$"),
+    experience_level: Literal["fresher", "internship", "junior", "mid", "senior", "not_specified"] | None = Query(
+        default=None
+    ),
     posted_within_days: int | None = Query(default=None, ge=1, le=365),
     salary_min: float | None = Query(default=None),
     salary_currency: str | None = Query(default=None),
@@ -144,6 +147,7 @@ async def list_jobs(
             employment_type=employment_type,
             work_mode=work_mode,
             source=source,
+            experience_level=experience_level,
             posted_within_days=posted_within_days,
             sort=sort,
             page=page,

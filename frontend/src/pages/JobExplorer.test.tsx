@@ -48,6 +48,10 @@ const MOCK_JOBS: JobsListResponse = {
       salary_period: 'annual',
       source_name: 'greenhouse',
       job_url: 'https://boards.greenhouse.io/acme/jobs/101',
+      experience_level: 'fresher',
+      experience_classification_status: 'confirmed',
+      experience_required_years_min: 0,
+      experience_required_years_max: 1,
       skills: [{ skill_id: 1, name: 'Python', category: 'Language' }],
     },
     {
@@ -70,6 +74,10 @@ const MOCK_JOBS: JobsListResponse = {
       salary_period: 'unknown',
       source_name: 'lever',
       job_url: null,
+      experience_level: 'not_specified',
+      experience_classification_status: 'ambiguous',
+      experience_required_years_min: null,
+      experience_required_years_max: null,
       skills: [],
     },
   ],
@@ -140,6 +148,10 @@ describe('Public JobExplorer, URL sync, debounce, and salary safety', () => {
     expect(getJobsSpy).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('current-url')).toHaveTextContent('/jobs?page=2');
 
+    // Fresher Friendly badge renders ONLY for confirmed fresher (101), never for ambiguous (102)
+    expect(screen.getByTestId('fresher-friendly-badge-101')).toBeInTheDocument();
+    expect(screen.queryByTestId('fresher-friendly-badge-102')).not.toBeInTheDocument();
+
     // Changing country filter resets page to 1 and updates URL
     fireEvent.change(screen.getByLabelText('Country'), { target: { value: 'US' } });
     await waitFor(() => {
@@ -201,6 +213,7 @@ describe('Public JobExplorer, URL sync, debounce, and salary safety', () => {
       is_active: true,
       last_seen_at: '2026-12-08T06:55:00Z',
       company_website_url: 'https://acmetech.example.com',
+      experience_classification_reason: 'Job description explicitly confirms zero-experience eligibility.',
     };
     vi.spyOn(jobsApi, 'getJobDetail').mockResolvedValue(detail);
 
@@ -271,6 +284,18 @@ describe('Public JobExplorer, URL sync, debounce, and salary safety', () => {
     await waitFor(() => {
       expect(screen.getByTestId('current-url')).toHaveTextContent('/jobs?country=US&sort=company_asc');
       expect(screen.getByLabelText(/Include job descriptions/i)).not.toBeChecked();
+    });
+
+    // Selecting Experience Level persists in URL, passes experience_level, and resets page
+    fireEvent.change(screen.getByLabelText('Experience Level'), { target: { value: 'fresher' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('current-url')).toHaveTextContent(
+        '/jobs?country=US&sort=company_asc&experience_level=fresher'
+      );
+      expect(getJobsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ experience_level: 'fresher', page: 1 }),
+        expect.anything()
+      );
     });
   });
 

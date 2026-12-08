@@ -15,7 +15,9 @@ import ErrorState from '../components/common/ErrorState';
 import SkillBadge from '../components/common/SkillBadge';
 import { ApiError, isAbortError } from '../services/analyticsApi';
 import {
+  formatExperienceLevelLabel,
   formatJobDescription,
+  formatRequiredYears,
   formatSalaryRange,
   isSafeExternalUrl,
   jobsApi,
@@ -27,6 +29,12 @@ const WORK_MODE_LABELS: Record<string, string> = {
   hybrid: 'Hybrid',
   on_site: 'On-site',
   unknown: 'Unspecified',
+};
+
+const STATUS_LABELS: Record<string, { label: string; className: string }> = {
+  confirmed: { label: 'Confirmed', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  ambiguous: { label: 'Ambiguous', className: 'bg-amber-50 text-amber-800 border-amber-200' },
+  not_specified: { label: 'Not specified', className: 'bg-gray-100 text-gray-700 border-gray-200' },
 };
 
 export default function JobDetails() {
@@ -172,6 +180,54 @@ export default function JobDetails() {
               </div>
             </div>
           )}
+
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900 mb-2">Experience Requirements</h2>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2 text-sm">
+              {(() => {
+                const expLevel = job.experience_level ?? 'not_specified';
+                const expStatus = job.experience_classification_status ?? 'not_specified';
+                const statusMeta = STATUS_LABELS[expStatus] ?? STATUS_LABELS.not_specified;
+                const yearsText =
+                  expStatus === 'confirmed'
+                    ? formatRequiredYears(
+                        job.experience_required_years_min,
+                        job.experience_required_years_max
+                      )
+                    : null;
+                const isConfirmedFresher = expLevel === 'fresher' && expStatus === 'confirmed';
+
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-gray-900">
+                        {formatExperienceLevelLabel(expLevel)}
+                      </span>
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${statusMeta.className}`}
+                      >
+                        {statusMeta.label}
+                      </span>
+                      {isConfirmedFresher && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border bg-teal-50 text-teal-800 border-teal-200">
+                          Fresher Friendly
+                        </span>
+                      )}
+                    </div>
+                    {yearsText && (
+                      <p className="text-xs text-gray-700">
+                        <span className="font-medium">Required experience:</span> {yearsText}
+                      </p>
+                    )}
+                    <p className="text-xs text-gray-600">
+                      {job.experience_classification_reason ||
+                        'No explicit years of experience were identified in the job description.'}
+                    </p>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
 
           <div>
             <h2 className="text-sm font-semibold text-gray-900 mb-2">Role Description</h2>

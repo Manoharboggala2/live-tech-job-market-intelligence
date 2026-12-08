@@ -4,6 +4,19 @@ export type JobSortOption =
   | 'title_asc'
   | 'company_asc';
 
+export type ExperienceLevel =
+  | 'fresher'
+  | 'internship'
+  | 'junior'
+  | 'mid'
+  | 'senior'
+  | 'not_specified';
+
+export type ExperienceClassificationStatus =
+  | 'confirmed'
+  | 'ambiguous'
+  | 'not_specified';
+
 export interface JobSkillBadge {
   skill_id: number;
   name: string;
@@ -30,6 +43,10 @@ export interface JobSummaryItem {
   salary_period: string | null;
   source_name: string;
   job_url: string | null;
+  experience_level?: ExperienceLevel | string;
+  experience_classification_status?: ExperienceClassificationStatus | string;
+  experience_required_years_min?: number | null;
+  experience_required_years_max?: number | null;
   skills: JobSkillBadge[];
 }
 
@@ -38,6 +55,8 @@ export interface JobDetailResponse extends JobSummaryItem {
   is_active: boolean;
   last_seen_at: string;
   company_website_url: string | null;
+  experience_classification_reason?: string | null;
+  experience_evidence?: string | null;
 }
 
 export interface JobsListResponse {
@@ -63,6 +82,7 @@ export interface JobFiltersResponse {
   employment_types: string[];
   work_modes: string[];
   sources: string[];
+  experience_levels?: JobFilterOption[];
 }
 
 export interface JobsSearchParams {
@@ -76,6 +96,7 @@ export interface JobsSearchParams {
   employment_type?: string;
   work_mode?: string;
   source?: string;
+  experience_level?: string;
   posted_within_days?: number;
   sort?: JobSortOption;
   page?: number;

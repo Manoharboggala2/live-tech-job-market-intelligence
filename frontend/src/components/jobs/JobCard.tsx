@@ -8,7 +8,7 @@ import {
   MapPin,
 } from 'lucide-react';
 import SkillBadge from '../common/SkillBadge';
-import { formatSalaryRange, isSafeExternalUrl } from '../../services/jobsApi';
+import { formatExperienceLevelLabel, formatSalaryRange, isSafeExternalUrl } from '../../services/jobsApi';
 import type { JobSummaryItem } from '../../types/jobs';
 
 const WORK_MODE_BADGE: Record<string, { label: string; className: string }> = {
@@ -35,6 +35,9 @@ export default function JobCard({ job }: JobCardProps) {
   const safeApplyUrl = isSafeExternalUrl(job.job_url) ? job.job_url : null;
   const visibleSkills = job.skills.slice(0, 6);
   const extraSkillCount = Math.max(0, job.skills.length - visibleSkills.length);
+  const expLevel = job.experience_level ?? 'not_specified';
+  const expStatus = job.experience_classification_status ?? 'not_specified';
+  const isConfirmedFresher = expLevel === 'fresher' && expStatus === 'confirmed';
 
   return (
     <article
@@ -53,6 +56,19 @@ export default function JobCard({ job }: JobCardProps) {
             <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${wm.className}`}>
               {wm.label}
             </span>
+            {isConfirmedFresher && (
+              <span
+                data-testid={`fresher-friendly-badge-${job.job_id}`}
+                className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border bg-teal-50 text-teal-800 border-teal-200"
+              >
+                Fresher Friendly
+              </span>
+            )}
+            {expLevel !== 'not_specified' && !isConfirmedFresher && (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border bg-indigo-50 text-indigo-700 border-indigo-200">
+                {formatExperienceLevelLabel(expLevel)}
+              </span>
+            )}
           </div>
 
           <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-600">

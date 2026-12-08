@@ -8,7 +8,7 @@ import ErrorState from '../components/common/ErrorState';
 import EmptyState from '../components/common/EmptyState';
 import JobCard from '../components/jobs/JobCard';
 import { ApiError, isAbortError } from '../services/analyticsApi';
-import { jobsApi } from '../services/jobsApi';
+import { EXPERIENCE_LEVEL_LABELS, jobsApi } from '../services/jobsApi';
 import type {
   JobFiltersResponse,
   JobSortOption,
@@ -56,6 +56,7 @@ export default function JobExplorer() {
   const urlEmploymentType = (searchParams.get('employment_type') ?? '').trim();
   const urlWorkMode = (searchParams.get('work_mode') ?? '').trim();
   const urlSource = (searchParams.get('source') ?? '').trim();
+  const urlExperienceLevel = (searchParams.get('experience_level') ?? '').trim();
   const urlPostedWithinDays = (searchParams.get('posted_within_days') ?? '').trim();
   const rawSort = (searchParams.get('sort') ?? 'newest') as JobSortOption;
   const urlSort: JobSortOption = VALID_SORTS.has(rawSort) ? rawSort : 'newest';
@@ -147,6 +148,7 @@ export default function JobExplorer() {
       employment_type: urlEmploymentType || undefined,
       work_mode: urlWorkMode || undefined,
       source: urlSource || undefined,
+      experience_level: urlExperienceLevel || undefined,
       posted_within_days: parsedDays && Number.isFinite(parsedDays) ? parsedDays : undefined,
       sort: urlSort,
       page: urlPage,
@@ -163,6 +165,7 @@ export default function JobExplorer() {
     urlEmploymentType,
     urlWorkMode,
     urlSource,
+    urlExperienceLevel,
     urlPostedWithinDays,
     urlSort,
     urlPage,
@@ -297,6 +300,13 @@ export default function JobExplorer() {
         onRemove: () => setSingleFilterParam('source', ''),
       });
     }
+    if (urlExperienceLevel) {
+      chips.push({
+        key: 'experience_level',
+        label: `Experience: ${EXPERIENCE_LEVEL_LABELS[urlExperienceLevel] ?? urlExperienceLevel}`,
+        onRemove: () => setSingleFilterParam('experience_level', ''),
+      });
+    }
     for (const sk of urlSkills) {
       chips.push({
         key: `skill:${sk}`,
@@ -323,6 +333,7 @@ export default function JobExplorer() {
     urlEmploymentType,
     urlPostedWithinDays,
     urlSource,
+    urlExperienceLevel,
     urlSkillsKey,
   ]);
 
@@ -553,6 +564,26 @@ export default function JobExplorer() {
                   {src}
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="filter-experience-level" className="block text-[11px] font-medium text-gray-500 mb-1">
+              Experience Level
+            </label>
+            <select
+              id="filter-experience-level"
+              value={urlExperienceLevel}
+              onChange={(e) => setSingleFilterParam('experience_level', e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-white text-gray-900"
+            >
+              <option value="">All experience levels</option>
+              <option value="fresher">Fresher / Entry Level</option>
+              <option value="internship">Internship</option>
+              <option value="junior">Junior (1–2 years)</option>
+              <option value="mid">Mid-Level (3–5 years)</option>
+              <option value="senior">Senior (5+ years)</option>
+              <option value="not_specified">Not specified</option>
             </select>
           </div>
 

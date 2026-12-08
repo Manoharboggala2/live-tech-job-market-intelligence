@@ -35,6 +35,7 @@ class JobsRepository(BaseRepository):
         employment_type: str | None = None,
         work_mode: str | None = None,
         source: str | None = None,
+        experience_level: str | None = None,
         posted_within_days: int | None = None,
     ) -> tuple[str, list[Any]]:
         clauses = ["jp.is_active = TRUE"]
@@ -148,6 +149,10 @@ class JobsRepository(BaseRepository):
             clauses.append("jp.source_name = %s")
             params.append(source)
 
+        if experience_level:
+            clauses.append("jp.experience_level = %s")
+            params.append(experience_level)
+
         if posted_within_days is not None:
             clauses.append(
                 "COALESCE(jp.posted_date, (jp.first_seen_at AT TIME ZONE 'UTC')::date) >= (CURRENT_DATE - %s::int)"
@@ -193,6 +198,7 @@ class JobsRepository(BaseRepository):
         employment_type: str | None = None,
         work_mode: str | None = None,
         source: str | None = None,
+        experience_level: str | None = None,
         posted_within_days: int | None = None,
         sort: str = "newest",
         page: int = 1,
@@ -209,6 +215,7 @@ class JobsRepository(BaseRepository):
             employment_type=employment_type,
             work_mode=work_mode,
             source=source,
+            experience_level=experience_level,
             posted_within_days=posted_within_days,
         )
         order_sql = _SORT_SQL_MAP.get(sort, _SORT_SQL_MAP["newest"])
@@ -250,7 +257,11 @@ class JobsRepository(BaseRepository):
                 TRIM(jp.salary_currency) AS salary_currency,
                 jp.salary_period,
                 jp.source_name,
-                jp.job_url
+                jp.job_url,
+                jp.experience_level,
+                jp.experience_classification_status,
+                jp.experience_required_years_min,
+                jp.experience_required_years_max
             FROM job_postings jp
             JOIN companies comp ON comp.company_id = jp.company_id
             LEFT JOIN locations l ON l.location_id = jp.location_id
@@ -292,7 +303,13 @@ class JobsRepository(BaseRepository):
                 TRIM(jp.salary_currency) AS salary_currency,
                 jp.salary_period,
                 jp.source_name,
-                jp.job_url
+                jp.job_url,
+                jp.experience_level,
+                jp.experience_classification_status,
+                jp.experience_required_years_min,
+                jp.experience_required_years_max,
+                jp.experience_classification_reason,
+                jp.experience_evidence
             FROM job_postings jp
             JOIN companies comp ON comp.company_id = jp.company_id
             LEFT JOIN locations l ON l.location_id = jp.location_id
@@ -365,6 +382,17 @@ class JobsRepository(BaseRepository):
         sources = await self.fetch_all(
             "SELECT DISTINCT source_name FROM job_postings WHERE is_active = TRUE ORDER BY source_name"
         )
+        experience_levels = await self.fetch_all(
+            """
+            SELECT jp.experience_level AS value,
+                   jp.experience_level AS label,
+                   COUNT(*)::int AS count
+            FROM job_postings jp
+            WHERE jp.is_active = TRUE
+            GROUP BY jp.experience_level
+            ORDER BY count DESC, jp.experience_level ASC
+            """
+        )
         return {
             "countries": countries,
             "cities": cities,
@@ -374,4 +402,5 @@ class JobsRepository(BaseRepository):
             "employment_types": [r["employment_type"] for r in emp_types],
             "work_modes": [r["work_mode"] for r in work_modes],
             "sources": [r["source_name"] for r in sources],
+            "experience_levels": experience_levels,
         }

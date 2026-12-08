@@ -22,6 +22,7 @@ export function buildJobsQueryString(params: JobsSearchParams): string {
   if (params.employment_type) search.set('employment_type', params.employment_type);
   if (params.work_mode) search.set('work_mode', params.work_mode);
   if (params.source) search.set('source', params.source);
+  if (params.experience_level) search.set('experience_level', params.experience_level);
   if (params.posted_within_days !== undefined) {
     search.set('posted_within_days', String(params.posted_within_days));
   }
@@ -86,6 +87,31 @@ export function formatJobDescription(raw: string | null | undefined): string {
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
+}
+
+export const EXPERIENCE_LEVEL_LABELS: Record<string, string> = {
+  fresher: 'Fresher / Entry Level',
+  internship: 'Internship',
+  junior: 'Junior (1–2 years)',
+  mid: 'Mid-Level (3–5 years)',
+  senior: 'Senior (5+ years)',
+  not_specified: 'Not specified',
+};
+
+export function formatExperienceLevelLabel(level?: string | null): string {
+  if (!level) return 'Not specified';
+  return EXPERIENCE_LEVEL_LABELS[level] ?? 'Not specified';
+}
+
+export function formatRequiredYears(
+  minYears?: number | null,
+  maxYears?: number | null
+): string | null {
+  if (minYears === null || minYears === undefined) return null;
+  if (maxYears !== null && maxYears !== undefined) {
+    return `${minYears}–${maxYears} years`;
+  }
+  return minYears === 0 ? '0 years' : `${minYears}+ years`;
 }
 
 export const jobsApi = {

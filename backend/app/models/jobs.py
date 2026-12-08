@@ -32,6 +32,10 @@ class JobSummaryItem(BaseModel):
     salary_period: str | None = None
     source_name: str
     job_url: str | None = None
+    experience_level: str = "not_specified"
+    experience_classification_status: str = "not_specified"
+    experience_required_years_min: int | None = None
+    experience_required_years_max: int | None = None
     skills: list[JobSkillBadge] = Field(default_factory=list)
 
 
@@ -40,6 +44,8 @@ class JobDetailResponse(JobSummaryItem):
     is_active: bool
     last_seen_at: datetime
     company_website_url: str | None = None
+    experience_classification_reason: str | None = None
+    experience_evidence: str | None = None
 
 
 class JobsListResponse(BaseModel):
@@ -65,3 +71,4 @@ class JobFiltersResponse(BaseModel):
     employment_types: list[str] = Field(default_factory=list)
     work_modes: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
+    experience_levels: list[JobFilterOption] = Field(default_factory=list)

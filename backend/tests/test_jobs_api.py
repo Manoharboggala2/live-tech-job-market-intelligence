@@ -47,6 +47,12 @@ def _sample_job_row(
         "salary_period": salary_period if salary_min is not None else None,
         "source_name": "greenhouse",
         "job_url": job_url,
+        "experience_level": "senior",
+        "experience_classification_status": "confirmed",
+        "experience_required_years_min": 5,
+        "experience_required_years_max": None,
+        "experience_classification_reason": "Job description explicitly states more than 5 years (or 5+ years) of required experience.",
+        "experience_evidence": "5+ years of experience",
         "skills": [{"skill_id": 1, "name": "Python", "category": "Language"}],
     }
 
@@ -80,7 +86,7 @@ def test_jobs_list_filters_sorting_pagination_and_url_sanitization(monkeypatch) 
         resp = client.get(
             "/api/jobs?q=Python&include_descriptions=true&country=us&city=San&company=Acme&skills=Python&skills=SQL"
             "&role=Backend+Engineering&work_mode=remote&employment_type=Full-time"
-            "&source=greenhouse&posted_within_days=7"
+            "&source=greenhouse&experience_level=fresher&posted_within_days=7"
             "&sort=company_asc&page=2&page_size=20"
         )
         assert resp.status_code == 200
@@ -98,6 +104,7 @@ def test_jobs_list_filters_sorting_pagination_and_url_sanitization(monkeypatch) 
         assert call_kwargs["include_descriptions"] is True
         assert call_kwargs["country"] == "US"
         assert call_kwargs["skills"] == ["Python", "SQL"]
+        assert call_kwargs["experience_level"] == "fresher"
         assert call_kwargs["sort"] == "company_asc"
 
 
@@ -145,6 +152,8 @@ def test_jobs_detail_filters_empty_and_validation_safety(monkeypatch) -> None:
         assert client.get("/api/jobs?sort=invalid_sort").status_code == 422
         assert client.get("/api/jobs?work_mode=teleport").status_code == 422
         assert client.get("/api/jobs?source=bad;sql").status_code == 422
+        assert client.get("/api/jobs?experience_level=fresher;DROP").status_code == 422
+        assert client.get("/api/jobs?experience_level=executive").status_code == 422
         assert client.get("/api/jobs?page=0").status_code == 422
         assert client.get("/api/jobs?page_size=200").status_code == 422
         assert client.get("/api/jobs/0").status_code == 422
@@ -173,9 +182,12 @@ def test_jobs_repository_enforces_active_rows_no_salary_sort_and_deterministic_s
         include_descriptions=False,
         country="DE",
         skills=["Python", "PostgreSQL"],
+        experience_level="fresher",
     )
 
     assert "jp.is_active = TRUE" in where_std
+    assert "jp.experience_level = %s" in where_std
+    assert "fresher" in params_std
     assert "jp.job_id IN (" in where_std
     assert "UNION" in where_std
     assert "websearch_to_tsquery" not in where_std
