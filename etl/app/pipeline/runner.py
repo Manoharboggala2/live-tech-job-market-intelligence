@@ -166,6 +166,12 @@ class ReadOnlyReconcilingCoreRepository(CoreRepository):
     def supports_lifecycle_columns(self) -> bool:
         return self._backing.supports_lifecycle_columns()
 
+    def get_missing_experience_columns(self) -> tuple[str, ...]:
+        return self._backing.get_missing_experience_columns()
+
+    def supports_experience_columns(self) -> bool:
+        return self._backing.supports_experience_columns()
+
     def fetch_existing_job_states(self):
         return self._backing.fetch_existing_job_states()
 

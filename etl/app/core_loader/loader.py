@@ -23,6 +23,10 @@ from app.core_loader.repository import CoreRepository
 from app.deduplication.detector import compute_dedup_hash, source_priority
 from app.models.enums import RunCompleteness, StagingStatus, WorkMode
 from app.models.raw import RawJobRecord
+from app.transformers.experience import (
+    CLASSIFIER_VERSION as EXPERIENCE_CLASSIFIER_VERSION,
+    classify_experience,
+)
 from app.transformers.normalizer import JobNormalizer
 from app.transformers.roles import RoleCategory, classify_role
 from app.transformers.skills import classify_skill_tags, extract_skills
@@ -62,6 +66,7 @@ class CoreLoader:
         prefer_ats_precedence: bool = False,
         include_unknown_roles: bool = True,
         update_existing_changed_fields: bool = False,
+        require_experience_classification: bool = True,
         availability_checker: Callable[[str | None], bool | None] | None = None,
     ) -> CoreLoadReport:
         """Execute staging-to-core mapping and lifecycle updates in dry-run or live mode."""
@@ -73,6 +78,16 @@ class CoreLoader:
             core_url_column_available=self._repo.supports_job_url_column(),
             batch_size_used=batch_size,
         )
+        missing_exp_cols = self._repo.get_missing_experience_columns()
+        exp_cols_available = len(missing_exp_cols) == 0
+        if not exp_cols_available and require_experience_classification:
+            raise RuntimeError(
+                "Experience classification requires Migration 004 columns on job_postings; "
+                f"missing columns: {', '.join(missing_exp_cols)}. "
+                "Apply sql/postgresql/09_migrations/004_add_experience_classification.sql "
+                "before running CoreLoader (or pass require_experience_classification=False "
+                "for explicit legacy schema compatibility)."
+            )
 
         staging_rows = self._repo.fetch_staging_rows(limit=limit)
         if prefer_ats_precedence:
@@ -334,6 +349,29 @@ class CoreLoader:
                                     else state.job_url
                                 )
 
+                                exp_source_changed = (
+                                    merged_title != state.title
+                                    or merged_desc != state.description
+                                    or state.experience_classifier_version != EXPERIENCE_CLASSIFIER_VERSION
+                                )
+                                exp_cls = (
+                                    classify_experience(merged_title, merged_desc)
+                                    if (exp_cols_available and exp_source_changed)
+                                    else None
+                                )
+                                exp_fields_changed = (
+                                    exp_cls is not None
+                                    and (
+                                        exp_cls.experience_level != state.experience_level
+                                        or exp_cls.classification_status != state.experience_classification_status
+                                        or exp_cls.required_years_min != state.experience_required_years_min
+                                        or exp_cls.required_years_max != state.experience_required_years_max
+                                        or exp_cls.classification_reason != state.experience_classification_reason
+                                        or exp_cls.evidence != state.experience_evidence
+                                        or exp_cls.classifier_version != state.experience_classifier_version
+                                    )
+                                )
+
                                 field_changed = (
                                     merged_title != state.title
                                     or merged_desc != state.description
@@ -347,10 +385,11 @@ class CoreLoader:
                                     or merged_sal_curr != state.salary_currency
                                     or merged_sal_period != state.salary_period
                                     or merged_url != state.job_url
+                                    or exp_fields_changed
                                 )
                                 if field_changed:
                                     new_seen = max(state.last_seen_at, stg.fetched_at)
-                                    pending_updates[state.job_id] = {
+                                    upd_payload: dict[str, Any] = {
                                         "job_id": state.job_id,
                                         "title": merged_title,
                                         "description": merged_desc,
@@ -369,6 +408,19 @@ class CoreLoader:
                                         "last_seen_at": new_seen,
                                         "reactivate": reactivate,
                                     }
+                                    if exp_cls is not None:
+                                        upd_payload.update(
+                                            {
+                                                "experience_level": exp_cls.experience_level,
+                                                "experience_classification_status": exp_cls.classification_status,
+                                                "experience_required_years_min": exp_cls.required_years_min,
+                                                "experience_required_years_max": exp_cls.required_years_max,
+                                                "experience_classification_reason": exp_cls.classification_reason,
+                                                "experience_evidence": exp_cls.evidence,
+                                                "experience_classifier_version": exp_cls.classifier_version,
+                                            }
+                                        )
+                                    pending_updates[state.job_id] = upd_payload
                                     if new_sids:
                                         for sid in new_sids:
                                             pending_update_skills.append((state.job_id, sid, Decimal("1.00")))
@@ -396,6 +448,37 @@ class CoreLoader:
                                         first_seen_at=state.first_seen_at,
                                         consecutive_missing_runs=0,
                                         expired_at=None if reactivate else state.expired_at,
+                                        experience_level=(
+                                            exp_cls.experience_level if exp_cls is not None else state.experience_level
+                                        ),
+                                        experience_classification_status=(
+                                            exp_cls.classification_status
+                                            if exp_cls is not None
+                                            else state.experience_classification_status
+                                        ),
+                                        experience_required_years_min=(
+                                            exp_cls.required_years_min
+                                            if exp_cls is not None
+                                            else state.experience_required_years_min
+                                        ),
+                                        experience_required_years_max=(
+                                            exp_cls.required_years_max
+                                            if exp_cls is not None
+                                            else state.experience_required_years_max
+                                        ),
+                                        experience_classification_reason=(
+                                            exp_cls.classification_reason
+                                            if exp_cls is not None
+                                            else state.experience_classification_reason
+                                        ),
+                                        experience_evidence=(
+                                            exp_cls.evidence if exp_cls is not None else state.experience_evidence
+                                        ),
+                                        experience_classifier_version=(
+                                            exp_cls.classifier_version
+                                            if exp_cls is not None
+                                            else state.experience_classifier_version
+                                        ),
                                     )
                                     report.lifecycle_decisions.append(
                                         LifecycleDecision(
@@ -545,6 +628,11 @@ class CoreLoader:
                     report.excluded_skill_tags.extend(skill_cls.excluded_tags)
                     report.ambiguous_skill_tags.extend(skill_cls.ambiguous_tags)
                     report.duplicate_skill_tags.extend(skill_cls.duplicate_tags)
+                    exp_cls = (
+                        classify_experience(canonical.title, canonical.description)
+                        if exp_cols_available
+                        else None
+                    )
                 except Exception as exc:
                     report.mapping_errors.append(
                         CoreExclusion(
@@ -649,6 +737,23 @@ class CoreLoader:
                         last_seen_at=stg.fetched_at,
                         is_active=True,
                         dedup_hash=dedup_hash,
+                        experience_level=(exp_cls.experience_level if exp_cls is not None else None),
+                        experience_classification_status=(
+                            exp_cls.classification_status if exp_cls is not None else None
+                        ),
+                        experience_required_years_min=(
+                            exp_cls.required_years_min if exp_cls is not None else None
+                        ),
+                        experience_required_years_max=(
+                            exp_cls.required_years_max if exp_cls is not None else None
+                        ),
+                        experience_classification_reason=(
+                            exp_cls.classification_reason if exp_cls is not None else None
+                        ),
+                        experience_evidence=(exp_cls.evidence if exp_cls is not None else None),
+                        experience_classifier_version=(
+                            exp_cls.classifier_version if exp_cls is not None else None
+                        ),
                     )
                 else:
                     job_payload: dict[str, Any] = {
@@ -672,6 +777,18 @@ class CoreLoader:
                     }
                     if report.core_url_column_available:
                         job_payload["job_url"] = canonical.job_url
+                    if exp_cls is not None:
+                        job_payload.update(
+                            {
+                                "experience_level": exp_cls.experience_level,
+                                "experience_classification_status": exp_cls.classification_status,
+                                "experience_required_years_min": exp_cls.required_years_min,
+                                "experience_required_years_max": exp_cls.required_years_max,
+                                "experience_classification_reason": exp_cls.classification_reason,
+                                "experience_evidence": exp_cls.evidence,
+                                "experience_classifier_version": exp_cls.classifier_version,
+                            }
+                        )
                     pending_job_buffer.append(
                         (job_payload, skill_ids, job_key, stg.fetched_at, dedup_hash)
                     )

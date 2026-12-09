@@ -78,6 +78,13 @@ class ExistingJobState:
     first_seen_at: datetime | None = None
     consecutive_missing_runs: int = 0
     expired_at: datetime | None = None
+    experience_level: str | None = None
+    experience_classification_status: str | None = None
+    experience_required_years_min: int | None = None
+    experience_required_years_max: int | None = None
+    experience_classification_reason: str | None = None
+    experience_evidence: str | None = None
+    experience_classifier_version: str | None = None
 
 
 @dataclass(frozen=True)

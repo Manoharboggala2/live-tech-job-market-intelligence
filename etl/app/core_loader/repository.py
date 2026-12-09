@@ -15,6 +15,16 @@ from app.core_loader.models import (
     StagingRowInput,
 )
 
+EXPECTED_EXPERIENCE_COLUMNS: tuple[str, ...] = (
+    "experience_level",
+    "experience_classification_status",
+    "experience_required_years_min",
+    "experience_required_years_max",
+    "experience_classification_reason",
+    "experience_evidence",
+    "experience_classifier_version",
+)
+
 
 class CoreRepository(ABC):
     """Data-access contract for reading staging/core state and writing core entities."""
@@ -113,6 +123,14 @@ class CoreRepository(ABC):
     def supports_lifecycle_columns(self) -> bool:
         """Return True if optional lifecycle tracking columns exist on `job_postings`."""
         return False
+
+    def get_missing_experience_columns(self) -> tuple[str, ...]:
+        """Return any missing Migration 004 experience columns on `job_postings`."""
+        return EXPECTED_EXPERIENCE_COLUMNS
+
+    def supports_experience_columns(self) -> bool:
+        """Return True only when all seven Migration 004 experience columns exist on `job_postings`."""
+        return len(self.get_missing_experience_columns()) == 0
 
     def update_existing_jobs_batch(
         self, updates: list[dict[str, Any]], *, batch_size: int = 250
@@ -245,6 +263,12 @@ class InMemoryCoreRepository(CoreRepository):
     def supports_lifecycle_columns(self) -> bool:
         return True
 
+    def get_missing_experience_columns(self) -> tuple[str, ...]:
+        return ()
+
+    def supports_experience_columns(self) -> bool:
+        return True
+
     def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
         states: dict[tuple[str, str], ExistingJobState] = {}
         for key, v in self.job_postings.items():
@@ -271,6 +295,13 @@ class InMemoryCoreRepository(CoreRepository):
                 first_seen_at=v.get("first_seen_at"),
                 consecutive_missing_runs=int(v.get("consecutive_missing_runs", 0)),
                 expired_at=v.get("expired_at"),
+                experience_level=v.get("experience_level"),
+                experience_classification_status=v.get("experience_classification_status"),
+                experience_required_years_min=v.get("experience_required_years_min"),
+                experience_required_years_max=v.get("experience_required_years_max"),
+                experience_classification_reason=v.get("experience_classification_reason"),
+                experience_evidence=v.get("experience_evidence"),
+                experience_classifier_version=v.get("experience_classifier_version"),
             )
         return states
 
@@ -297,6 +328,13 @@ class InMemoryCoreRepository(CoreRepository):
                 "salary_period",
                 "job_url",
                 "dedup_hash",
+                "experience_level",
+                "experience_classification_status",
+                "experience_required_years_min",
+                "experience_required_years_max",
+                "experience_classification_reason",
+                "experience_evidence",
+                "experience_classifier_version",
             ):
                 if field_name in upd:
                     row[field_name] = upd[field_name]
@@ -366,6 +404,7 @@ class PsycopgCoreRepository(CoreRepository):
         self._conn = conn
         self._supports_job_url_cached: bool | None = None
         self._supports_lifecycle_cached: bool | None = None
+        self._missing_experience_cached: tuple[str, ...] | None = None
 
     def fetch_staging_rows(self, limit: int | None = None) -> list[StagingRowInput]:
         sql = (
@@ -491,72 +530,87 @@ class PsycopgCoreRepository(CoreRepository):
             )
             return cur.fetchone()[0]
 
+    @staticmethod
+    def _build_job_insert_columns_and_params(
+        payload: dict[str, Any],
+        *,
+        include_url: bool,
+        include_exp: bool,
+    ) -> tuple[list[str], list[Any]]:
+        col_list = [
+            "source_name",
+            "source_job_id",
+            "dedup_hash",
+            "title",
+            "description",
+            "company_id",
+            "location_id",
+            "technology_role",
+            "employment_type",
+            "work_mode",
+            "posted_date",
+            "salary_min",
+            "salary_max",
+            "salary_currency",
+            "salary_period",
+        ]
+        params: list[Any] = [
+            payload["source_name"],
+            payload["source_job_id"],
+            payload["dedup_hash"],
+            payload["title"][:300],
+            payload["description"],
+            payload["company_id"],
+            payload["location_id"],
+            payload["technology_role"][:100],
+            payload["employment_type"][:50],
+            payload["work_mode"],
+            payload["posted_date"],
+            payload["salary_min"],
+            payload["salary_max"],
+            payload["salary_currency"],
+            payload["salary_period"],
+        ]
+        if include_url:
+            col_list.append("job_url")
+            params.append(payload.get("job_url"))
+        if include_exp:
+            col_list.extend(EXPECTED_EXPERIENCE_COLUMNS)
+            params.extend(
+                [
+                    payload["experience_level"],
+                    payload["experience_classification_status"],
+                    payload.get("experience_required_years_min"),
+                    payload.get("experience_required_years_max"),
+                    payload.get("experience_classification_reason"),
+                    payload.get("experience_evidence"),
+                    payload.get("experience_classifier_version"),
+                ]
+            )
+        return col_list, params
+
     def insert_job_posting(self, payload: dict[str, Any]) -> int:
         include_url = "job_url" in payload and self.supports_job_url_column()
+        include_exp = "experience_level" in payload
+        if include_exp:
+            missing = self.get_missing_experience_columns()
+            if missing:
+                raise RuntimeError(
+                    "Cannot persist experience classification on insert_job_posting; "
+                    f"missing job_postings columns: {', '.join(missing)}"
+                )
+        col_list, params = self._build_job_insert_columns_and_params(
+            payload, include_url=include_url, include_exp=include_exp
+        )
+        cols = ", ".join(col_list)
+        row_ph = "(" + ", ".join(["%s"] * len(col_list)) + ")"
         with self._conn.cursor() as cur:
-            if include_url:
-                cur.execute(
-                    """
-                    INSERT INTO job_postings (
-                        source_name, source_job_id, dedup_hash, title, description,
-                        company_id, location_id, technology_role, employment_type,
-                        work_mode, posted_date, salary_min, salary_max,
-                        salary_currency, salary_period, job_url
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (source_name, source_job_id) DO NOTHING
-                    RETURNING job_id
-                    """,
-                    (
-                        payload["source_name"],
-                        payload["source_job_id"],
-                        payload["dedup_hash"],
-                        payload["title"][:300],
-                        payload["description"],
-                        payload["company_id"],
-                        payload["location_id"],
-                        payload["technology_role"][:100],
-                        payload["employment_type"][:50],
-                        payload["work_mode"],
-                        payload["posted_date"],
-                        payload["salary_min"],
-                        payload["salary_max"],
-                        payload["salary_currency"],
-                        payload["salary_period"],
-                        payload["job_url"],
-                    ),
-                )
-            else:
-                cur.execute(
-                    """
-                    INSERT INTO job_postings (
-                        source_name, source_job_id, dedup_hash, title, description,
-                        company_id, location_id, technology_role, employment_type,
-                        work_mode, posted_date, salary_min, salary_max,
-                        salary_currency, salary_period
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (source_name, source_job_id) DO NOTHING
-                    RETURNING job_id
-                    """,
-                    (
-                        payload["source_name"],
-                        payload["source_job_id"],
-                        payload["dedup_hash"],
-                        payload["title"][:300],
-                        payload["description"],
-                        payload["company_id"],
-                        payload["location_id"],
-                        payload["technology_role"][:100],
-                        payload["employment_type"][:50],
-                        payload["work_mode"],
-                        payload["posted_date"],
-                        payload["salary_min"],
-                        payload["salary_max"],
-                        payload["salary_currency"],
-                        payload["salary_period"],
-                    ),
-                )
+            cur.execute(
+                f"INSERT INTO job_postings ({cols}) VALUES {row_ph} "
+                "ON CONFLICT (source_name, source_job_id) DO NOTHING "
+                "RETURNING job_id",
+                tuple(params),
+            )
             row = cur.fetchone()
             if row is not None:
                 return row[0]
@@ -588,52 +642,35 @@ class PsycopgCoreRepository(CoreRepository):
             return {}
         chunk_size = max(1, batch_size)
         has_url_col = self.supports_job_url_column()
+        wants_exp = any("experience_level" in p for p in payloads)
+        if wants_exp:
+            missing_exp = self.get_missing_experience_columns()
+            if missing_exp:
+                raise RuntimeError(
+                    "Cannot persist experience classification on insert_job_postings_batch; "
+                    f"missing job_postings columns: {', '.join(missing_exp)}"
+                )
+        has_exp_col = wants_exp
         result: dict[tuple[str, str], int] = {}
 
         for start in range(0, len(payloads), chunk_size):
             chunk = payloads[start : start + chunk_size]
             include_url = has_url_col and all("job_url" in p for p in chunk)
-            if include_url:
-                cols = (
-                    "source_name, source_job_id, dedup_hash, title, description, "
-                    "company_id, location_id, technology_role, employment_type, "
-                    "work_mode, posted_date, salary_min, salary_max, "
-                    "salary_currency, salary_period, job_url"
+            include_exp = has_exp_col and all("experience_level" in p for p in chunk)
+
+            col_list: list[str] = []
+            params: list[Any] = []
+            for idx, p in enumerate(chunk):
+                c_list, p_vals = self._build_job_insert_columns_and_params(
+                    p, include_url=include_url, include_exp=include_exp
                 )
-                row_ph = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-            else:
-                cols = (
-                    "source_name, source_job_id, dedup_hash, title, description, "
-                    "company_id, location_id, technology_role, employment_type, "
-                    "work_mode, posted_date, salary_min, salary_max, "
-                    "salary_currency, salary_period"
-                )
-                row_ph = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                if idx == 0:
+                    col_list = c_list
+                params.extend(p_vals)
+            cols = ", ".join(col_list)
+            row_ph = "(" + ", ".join(["%s"] * len(col_list)) + ")"
 
             values_sql = ", ".join([row_ph] * len(chunk))
-            params: list[Any] = []
-            for p in chunk:
-                params.extend(
-                    [
-                        p["source_name"],
-                        p["source_job_id"],
-                        p["dedup_hash"],
-                        p["title"][:300],
-                        p["description"],
-                        p["company_id"],
-                        p["location_id"],
-                        p["technology_role"][:100],
-                        p["employment_type"][:50],
-                        p["work_mode"],
-                        p["posted_date"],
-                        p["salary_min"],
-                        p["salary_max"],
-                        p["salary_currency"],
-                        p["salary_period"],
-                    ]
-                )
-                if include_url:
-                    params.append(p.get("job_url"))
 
             sql = (
                 f"INSERT INTO job_postings ({cols}) VALUES {values_sql} "
@@ -693,21 +730,50 @@ class PsycopgCoreRepository(CoreRepository):
             self._supports_lifecycle_cached = bool(cur.fetchone()[0])
             return self._supports_lifecycle_cached
 
+    def get_missing_experience_columns(self) -> tuple[str, ...]:
+        if self._missing_experience_cached is not None:
+            return self._missing_experience_cached
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT column_name "
+                "FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'job_postings' "
+                "  AND column_name = ANY(%s)",
+                (list(EXPECTED_EXPERIENCE_COLUMNS),),
+            )
+            present = {row[0] for row in cur.fetchall()}
+            self._missing_experience_cached = tuple(
+                col for col in EXPECTED_EXPERIENCE_COLUMNS if col not in present
+            )
+            return self._missing_experience_cached
+
+    def supports_experience_columns(self) -> bool:
+        return len(self.get_missing_experience_columns()) == 0
+
     def fetch_existing_job_states(self) -> dict[tuple[str, str], ExistingJobState]:
         has_url = self.supports_job_url_column()
         has_lc = self.supports_lifecycle_columns()
+        has_exp = self.supports_experience_columns()
         url_expr = "job_url" if has_url else "NULL::text"
         lc_expr = (
             "consecutive_missing_runs, expired_at"
             if has_lc
             else "0 AS consecutive_missing_runs, NULL::timestamptz AS expired_at"
         )
+        exp_expr = (
+            "experience_level, experience_classification_status, "
+            "experience_required_years_min, experience_required_years_max, "
+            "experience_classification_reason, experience_evidence, "
+            "experience_classifier_version"
+            if has_exp
+            else "NULL::varchar, NULL::varchar, NULL::smallint, NULL::smallint, NULL::text, NULL::text, NULL::varchar"
+        )
         with self._conn.cursor() as cur:
             cur.execute(
                 f"SELECT job_id, source_name, source_job_id, last_seen_at, is_active, dedup_hash, "
                 f"title, description, company_id, location_id, technology_role, employment_type, "
                 f"work_mode, posted_date, salary_min, salary_max, salary_currency, salary_period, "
-                f"{url_expr}, first_seen_at, {lc_expr} "
+                f"{url_expr}, first_seen_at, {lc_expr}, {exp_expr} "
                 f"FROM job_postings"
             )
             return {
@@ -734,6 +800,13 @@ class PsycopgCoreRepository(CoreRepository):
                     first_seen_at=r[19],
                     consecutive_missing_runs=int(r[20] or 0),
                     expired_at=r[21],
+                    experience_level=r[22],
+                    experience_classification_status=r[23],
+                    experience_required_years_min=r[24],
+                    experience_required_years_max=r[25],
+                    experience_classification_reason=r[26],
+                    experience_evidence=r[27],
+                    experience_classifier_version=r[28],
                 )
                 for r in cur.fetchall()
             }
@@ -745,6 +818,7 @@ class PsycopgCoreRepository(CoreRepository):
             return
         has_url = self.supports_job_url_column()
         has_lc = self.supports_lifecycle_columns()
+        has_exp = self.supports_experience_columns()
         chunk_size = max(1, batch_size)
         with self._conn.cursor() as cur:
             for start in range(0, len(updates), chunk_size):
@@ -787,6 +861,29 @@ class PsycopgCoreRepository(CoreRepository):
                     if has_url:
                         set_clauses.append("job_url = %s")
                         params.append(u.get("job_url"))
+                    if has_exp and "experience_level" in u:
+                        set_clauses.extend(
+                            [
+                                "experience_level = %s",
+                                "experience_classification_status = %s",
+                                "experience_required_years_min = %s",
+                                "experience_required_years_max = %s",
+                                "experience_classification_reason = %s",
+                                "experience_evidence = %s",
+                                "experience_classifier_version = %s",
+                            ]
+                        )
+                        params.extend(
+                            [
+                                u["experience_level"],
+                                u["experience_classification_status"],
+                                u.get("experience_required_years_min"),
+                                u.get("experience_required_years_max"),
+                                u.get("experience_classification_reason"),
+                                u.get("experience_evidence"),
+                                u.get("experience_classifier_version"),
+                            ]
+                        )
                     if has_lc:
                         set_clauses.extend(
                             [
