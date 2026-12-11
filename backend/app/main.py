@@ -17,8 +17,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.analytics import router as analytics_router
+from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.job_alerts import router as job_alerts_router
 from app.api.jobs import router as jobs_router
+from app.api.recommendations import router as recommendations_router
+from app.api.resumes import router as resumes_router
+from app.api.saved_jobs import router as saved_jobs_router
+from app.api.skill_match import router as skill_match_router
+from app.api.users import router as users_router
 from app.core.cache import analytics_cache
 from app.core.config import get_settings
 from app.core.database import DatabaseUnavailableError, db_manager
@@ -127,6 +134,13 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(users_router)
+    app.include_router(resumes_router)
+    app.include_router(saved_jobs_router)
+    app.include_router(skill_match_router)
+    app.include_router(job_alerts_router)
+    app.include_router(recommendations_router)
     app.include_router(analytics_router)
     app.include_router(jobs_router)
     return app

@@ -7,10 +7,20 @@ import {
   Building2,
   ShieldCheck,
   TrendingUp,
+  LayoutDashboard,
+  UserCircle,
+  FileText,
+  Bookmark,
+  ClipboardList,
+  Target,
+  BellRing,
+  Bell,
+  Sparkles,
   Menu,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useOptionalAuth } from '../../context/AuthContext';
 
 const navItems = [
   { label: 'Market Overview', path: '/market-overview', icon: BarChart3 },
@@ -24,6 +34,23 @@ const navItems = [
 export default function Sidebar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
+  const auth = useOptionalAuth();
+  const isAuthenticated = auth?.isAuthenticated ?? false;
+
+  const allNavItems = isAuthenticated
+    ? [
+        ...navItems,
+        { label: 'My Dashboard', path: '/dashboard', icon: LayoutDashboard },
+        { label: 'For You', path: '/recommendations', icon: Sparkles },
+        { label: 'Skill Match', path: '/skill-match', icon: Target },
+        { label: 'Saved Jobs', path: '/saved-jobs', icon: Bookmark },
+        { label: 'Applications', path: '/applications', icon: ClipboardList },
+        { label: 'Job Alerts', path: '/job-alerts', icon: BellRing },
+        { label: 'Notifications', path: '/notifications', icon: Bell },
+        { label: 'My Profile', path: '/profile', icon: UserCircle },
+        { label: 'Resume & Skills', path: '/profile/resume', icon: FileText },
+      ]
+    : navItems;
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
@@ -44,7 +71,7 @@ export default function Sidebar() {
 
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto scrollbar-thin">
-        {navItems.map((item) => {
+        {allNavItems.map((item) => {
           const Icon = item.icon;
           const isActive = location.pathname === item.path;
           return (

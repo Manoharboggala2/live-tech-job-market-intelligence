@@ -230,6 +230,7 @@ class CoreLoader:
             bulk_skills: list[tuple[int, int, Decimal]] = []
             for _payload, skill_ids, j_key, fetched_at, d_hash in pending_job_buffer:
                 jid = job_id_map[j_key]
+                report.persisted_changed_job_ids.append(jid)
                 existing_job_states[j_key] = ExistingJobState(
                     job_id=jid,
                     source_name=j_key[0],
@@ -833,6 +834,8 @@ class CoreLoader:
                 self._repo.update_existing_jobs_batch(
                     list(pending_updates.values()), batch_size=batch_size
                 )
+                for upd in pending_updates.values():
+                    report.persisted_changed_job_ids.append(int(upd["job_id"]))
             if not dry_run and pending_update_skills:
                 self._repo.insert_job_skills_bulk(
                     pending_update_skills, batch_size=max(batch_size * 4, 1000)

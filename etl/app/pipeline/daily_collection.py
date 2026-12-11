@@ -26,6 +26,7 @@ from app.core_loader.models import CoreLoadReport, LifecycleConfig, PlannedJobPo
 from app.core_loader.repository import CoreRepository, PsycopgCoreRepository
 from app.models.enums import ETLRunStatus, SourceLogStatus
 from app.models.staging import ETLRunRecord, ETLSourceLogRecord
+from app.pipeline.alert_hook import run_post_etl_alert_evaluation
 from app.pipeline.orchestrator import ETLOrchestrator, PipelineExecutionSummary
 from app.pipeline.preflight import load_dotenv_into_env
 from app.pipeline.runner import (
@@ -575,6 +576,10 @@ def main(argv: list[str] | None = None) -> int:
                             availability_checker=_check_url if cfg.enable_expiry else None,
                         )
                         expiry_reason = None
+                        if core_report.persisted_changed_job_ids:
+                            run_post_etl_alert_evaluation(
+                                conn, core_report.persisted_changed_job_ids
+                            )
                     finally:
                         conn.rollback()
                         with conn.cursor() as cur:

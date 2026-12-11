@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Briefcase,
   Building2,
   Calendar,
+  ClipboardPlus,
   DollarSign,
   ExternalLink,
   Globe,
@@ -13,6 +14,8 @@ import {
 import LoadingState from '../components/common/LoadingState';
 import ErrorState from '../components/common/ErrorState';
 import SkillBadge from '../components/common/SkillBadge';
+import SaveJobButton from '../components/jobs/SaveJobButton';
+import { useOptionalAuth } from '../context/AuthContext';
 import { ApiError, isAbortError } from '../services/analyticsApi';
 import {
   formatExperienceLevelLabel,
@@ -22,6 +25,7 @@ import {
   isSafeExternalUrl,
   jobsApi,
 } from '../services/jobsApi';
+import { createApplication, listSavedJobs } from '../services/savedJobsApi';
 import type { JobDetailResponse } from '../types/jobs';
 
 const WORK_MODE_LABELS: Record<string, string> = {
@@ -39,13 +43,59 @@ const STATUS_LABELS: Record<string, { label: string; className: string }> = {
 
 export default function JobDetails() {
   const location = useLocation();
+  const navigate = useNavigate();
   const { jobId } = useParams<{ jobId: string }>();
   const numericJobId = jobId && /^\d+$/.test(jobId) ? Number(jobId) : null;
+  const auth = useOptionalAuth();
 
   const [job, setJob] = useState<JobDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const [isSaved, setIsSaved] = useState(false);
+  const [trackNotice, setTrackNotice] = useState<string | null>(null);
+  const [trackingBusy, setTrackingBusy] = useState(false);
+
+  useEffect(() => {
+    const token = auth?.accessToken;
+    if (!auth?.isAuthenticated || !token || !numericJobId) {
+      setIsSaved(false);
+      return;
+    }
+    let active = true;
+    listSavedJobs(token, { page: 1, page_size: 100 })
+      .then((resp) => {
+        if (active) {
+          setIsSaved(resp.items.some((item) => item.job_id === numericJobId));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [auth?.isAuthenticated, auth?.accessToken, numericJobId]);
+
+  const handleTrackApplication = async () => {
+    if (!numericJobId) return;
+    const token = auth?.accessToken;
+    if (!auth?.isAuthenticated || !token) {
+      navigate('/login', { state: { from: location } });
+      return;
+    }
+    setTrackingBusy(true);
+    setTrackNotice(null);
+    try {
+      await createApplication(token, {
+        job_id: numericJobId,
+        application_status: 'interested',
+      });
+      setTrackNotice('Added to your Application Tracker.');
+    } catch (err) {
+      setTrackNotice(err instanceof Error ? err.message : 'Unable to track application.');
+    } finally {
+      setTrackingBusy(false);
+    }
+  };
 
   const retry = useCallback(() => {
     setRetryTick((t) => t + 1);
@@ -152,6 +202,21 @@ export default function JobDetails() {
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2 md:flex-shrink-0">
+              <SaveJobButton
+                jobId={job.job_id}
+                isSaved={isSaved}
+                onToggle={(_id, next) => setIsSaved(next)}
+                size="md"
+              />
+              <button
+                type="button"
+                disabled={trackingBusy}
+                onClick={() => void handleTrackApplication()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 transition-colors"
+              >
+                <ClipboardPlus size={15} />
+                <span>{trackingBusy ? 'Adding...' : 'Track Application'}</span>
+              </button>
               {isSafeExternalUrl(job.job_url) ? (
                 <a
                   href={job.job_url}
@@ -169,6 +234,14 @@ export default function JobDetails() {
               )}
             </div>
           </div>
+          {trackNotice && (
+            <div className="text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+              {trackNotice}{' '}
+              <Link to="/applications" className="underline">
+                View Application Tracker →
+              </Link>
+            </div>
+          )}
 
           {job.skills.length > 0 && (
             <div>

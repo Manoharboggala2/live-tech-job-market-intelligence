@@ -190,3 +190,4 @@ class CoreLoadReport:
     salary_parsed_count: int = 0
     same_source_duplicates_excluded: int = 0
     cross_source_duplicates_excluded: int = 0
+    persisted_changed_job_ids: list[int] = field(default_factory=list)

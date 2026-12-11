@@ -8,6 +8,7 @@ import {
   MapPin,
 } from 'lucide-react';
 import SkillBadge from '../common/SkillBadge';
+import SaveJobButton from './SaveJobButton';
 import { formatExperienceLevelLabel, formatSalaryRange, isSafeExternalUrl } from '../../services/jobsApi';
 import type { JobSummaryItem } from '../../types/jobs';
 
@@ -20,9 +21,11 @@ const WORK_MODE_BADGE: Record<string, { label: string; className: string }> = {
 
 interface JobCardProps {
   job: JobSummaryItem;
+  isSaved?: boolean;
+  onToggleSave?: (jobId: number, nextSaved: boolean) => void;
 }
 
-export default function JobCard({ job }: JobCardProps) {
+export default function JobCard({ job, isSaved = false, onToggleSave }: JobCardProps) {
   const location = useLocation();
   const detailTarget = { pathname: `/jobs/${job.job_id}`, search: location.search };
   const wm = WORK_MODE_BADGE[job.work_mode] ?? WORK_MODE_BADGE.unknown;
@@ -125,19 +128,22 @@ export default function JobCard({ job }: JobCardProps) {
           View job details →
         </Link>
 
-        {safeApplyUrl ? (
-          <a
-            href={safeApplyUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition-colors"
-          >
-            <span>Apply on {job.source_name}</span>
-            <ExternalLink size={12} />
-          </a>
-        ) : (
-          <span className="text-xs text-gray-400">Application link unavailable</span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <SaveJobButton jobId={job.job_id} isSaved={isSaved} onToggle={onToggleSave} size="sm" />
+          {safeApplyUrl ? (
+            <a
+              href={safeApplyUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+            >
+              <span>Apply on {job.source_name}</span>
+              <ExternalLink size={12} />
+            </a>
+          ) : (
+            <span className="text-xs text-gray-400">Application link unavailable</span>
+          )}
+        </div>
       </div>
     </article>
   );

@@ -1,6 +1,7 @@
 """Application settings loaded from environment variables."""
 
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from pydantic import Field, SecretStr, field_validator
@@ -38,6 +39,22 @@ class Settings(BaseSettings):
     analytics_cache_ttl_seconds: int = Field(default=300, ge=0, le=86400)
     analytics_cache_max_entries: int = Field(default=256, ge=1, le=4096)
     log_level: str = Field(default="INFO")
+
+    # Authentication & session settings (Phase 30.2.1)
+    jwt_secret_key: SecretStr | None = Field(default=None)
+    jwt_access_ttl_minutes: int = Field(default=15, ge=1, le=120)
+    jwt_refresh_ttl_days: int = Field(default=14, ge=1, le=90)
+    auth_cookie_name: str = Field(default="ltj_refresh_token")
+    auth_cookie_samesite: Literal["lax", "strict", "none"] = Field(default="none")
+    auth_cookie_secure: bool | None = Field(default=None)
+    auth_rate_limit_max_attempts: int = Field(default=10, ge=1, le=100)
+    auth_rate_limit_window_seconds: int = Field(default=60, ge=10, le=3600)
+
+    # Resume storage & extraction limits (Phase 30.2.3)
+    resume_storage_dir: str = Field(default="")
+    resume_max_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024)
+    resume_max_pages: int = Field(default=25, ge=1, le=100)
+    resume_max_text_chars: int = Field(default=200_000, ge=1000, le=1_000_000)
 
     @field_validator("database_url")
     @classmethod

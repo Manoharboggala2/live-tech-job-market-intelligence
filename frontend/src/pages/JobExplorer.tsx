@@ -7,8 +7,10 @@ import LoadingState from '../components/common/LoadingState';
 import ErrorState from '../components/common/ErrorState';
 import EmptyState from '../components/common/EmptyState';
 import JobCard from '../components/jobs/JobCard';
+import { useOptionalAuth } from '../context/AuthContext';
 import { ApiError, isAbortError } from '../services/analyticsApi';
 import { EXPERIENCE_LEVEL_LABELS, jobsApi } from '../services/jobsApi';
+import { listSavedJobs } from '../services/savedJobsApi';
 import type {
   JobFiltersResponse,
   JobSortOption,
@@ -73,6 +75,36 @@ export default function JobExplorer() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const auth = useOptionalAuth();
+  const [savedIds, setSavedIds] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    const token = auth?.accessToken;
+    if (!auth?.isAuthenticated || !token) {
+      setSavedIds(new Set());
+      return;
+    }
+    let active = true;
+    listSavedJobs(token, { page: 1, page_size: 100 })
+      .then((resp) => {
+        if (active) {
+          setSavedIds(new Set(resp.items.map((item) => item.job_id)));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [auth?.isAuthenticated, auth?.accessToken]);
+
+  const handleToggleSave = useCallback((jobId: number, nextSaved: boolean) => {
+    setSavedIds((prev) => {
+      const next = new Set(prev);
+      if (nextSaved) next.add(jobId);
+      else next.delete(jobId);
+      return next;
+    });
+  }, []);
 
   const updateUrl = useCallback(
     (mutator: (next: URLSearchParams) => void) => {
@@ -673,7 +705,12 @@ export default function JobExplorer() {
 
           <div className="space-y-4 mb-6">
             {jobsResp.items.map((job) => (
-              <JobCard key={job.job_id} job={job} />
+              <JobCard
+                key={job.job_id}
+                job={job}
+                isSaved={savedIds.has(job.job_id)}
+                onToggleSave={handleToggleSave}
+              />
             ))}
           </div>
 
