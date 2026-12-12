@@ -40,7 +40,7 @@ class AuthRepository(BaseRepository):
         password_hash: str,
         full_name: str | None,
     ) -> dict[str, Any]:
-        async with self.conn.transaction():
+        async with self._conn.transaction():
             user = await self.fetch_one(
                 """
                 INSERT INTO public.users (email, password_hash, full_name)
@@ -126,7 +126,7 @@ class AuthRepository(BaseRepository):
         user_agent: str | None,
         ip_address: str | None,
     ) -> dict[str, Any]:
-        async with self.conn.transaction():
+        async with self._conn.transaction():
             new_sess = await self.fetch_one(
                 """
                 INSERT INTO public.user_sessions (
