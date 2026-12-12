@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.core.database import db_manager
 from app.repositories.base import BaseRepository
 
 
 class UsersRepository(BaseRepository):
     """Parameterized persistence for `users`, `user_profiles`, and `user_skills`."""
+
+    def __init__(self, conn: Any) -> None:
+        super().__init__(conn)
 
     async def get_user_profile(self, user_id: str) -> dict[str, Any] | None:
         return await self.fetch_one(
@@ -57,8 +59,8 @@ class UsersRepository(BaseRepository):
         portfolio_url: str | None,
         summary: str | None,
     ) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor() as cur:
                 await cur.execute(
                     """
                     UPDATE public.users
@@ -171,8 +173,8 @@ class UsersRepository(BaseRepository):
         selections: list[tuple[int, str]],
     ) -> list[dict[str, Any]]:
         selected_ids = [skill_id for skill_id, _ in selections]
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor() as cur:
                 if selected_ids:
                     await cur.execute(
                         """
@@ -207,8 +209,8 @@ class UsersRepository(BaseRepository):
         return await self.list_user_skills(user_id)
 
     async def delete_user_account(self, user_id: str) -> bool:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor() as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_sessions

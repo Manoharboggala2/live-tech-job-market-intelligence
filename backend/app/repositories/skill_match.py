@@ -11,6 +11,9 @@ from app.repositories.base import BaseRepository
 class SkillMatchRepository(BaseRepository):
     """Batched read queries over `user_skills`, `job_postings`, `job_skills`, and `skills`."""
 
+    def __init__(self, conn: Any) -> None:
+        super().__init__(conn)
+
     async def get_confirmed_user_skills(self, user_id: str) -> list[dict[str, Any]]:
         return await self.fetch_all(
             """

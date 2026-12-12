@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.core.database import db_manager
+from psycopg.rows import dict_row
+
 from app.repositories.base import BaseRepository
 
 
 class JobAlertsRepository(BaseRepository):
     """Parameterized persistence for `job_alerts` and `user_notifications`."""
+
+    def __init__(self, conn: Any) -> None:
+        super().__init__(conn)
 
     async def validate_skill_ids_exist(self, skill_ids: list[int]) -> set[int]:
         if not skill_ids:
@@ -21,9 +25,9 @@ class JobAlertsRepository(BaseRepository):
         return {int(r["skill_id"]) for r in rows}
 
     async def create_alert(self, *, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
+                async with self._conn.transaction():
+                    async with self._conn.cursor(row_factory=dict_row) as cur:
+                        await cur.execute(
                     """
                     INSERT INTO public.job_alerts (
                         user_id,
@@ -146,8 +150,8 @@ class JobAlertsRepository(BaseRepository):
     async def update_alert(
         self, *, user_id: str, alert_id: str, data: dict[str, Any]
     ) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.job_alerts
@@ -198,8 +202,8 @@ class JobAlertsRepository(BaseRepository):
                 return dict(row) if row else None
 
     async def delete_alert(self, *, user_id: str, alert_id: str) -> bool:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     DELETE FROM public.job_alerts
@@ -267,8 +271,8 @@ class JobAlertsRepository(BaseRepository):
     async def mark_notification_read(
         self, *, user_id: str, notification_id: str
     ) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_notifications
@@ -304,8 +308,8 @@ class JobAlertsRepository(BaseRepository):
         )
 
     async def mark_all_notifications_read(self, user_id: str) -> int:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_notifications

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import AsyncIterator
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.api.auth import _clear_refresh_cookie, get_current_user
 from app.core.config import get_settings
+from app.core.database import db_manager
 from app.models.auth import UserResponse
 from app.models.users import (
     DeleteAccountRequest,
@@ -26,8 +29,9 @@ from app.services.users import (
 router = APIRouter(prefix="/api/users", tags=["users"])
 
 
-def get_users_service() -> UsersService:
-    return UsersService(UsersRepository())
+async def get_users_service() -> AsyncIterator[UsersService]:
+    async with db_manager.connection() as conn:
+        yield UsersService(UsersRepository(conn))
 
 
 @router.get("/me/profile", response_model=UserProfileResponse)

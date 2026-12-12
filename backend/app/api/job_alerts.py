@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import AsyncIterator
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.auth import get_current_user
+from app.core.database import db_manager
 from app.models.auth import UserResponse
 from app.models.job_alerts import (
     DeleteAlertResponse,
@@ -27,8 +30,9 @@ from app.services.job_alerts import (
 router = APIRouter(prefix="/api/users/me", tags=["job-alerts-notifications"])
 
 
-def get_job_alerts_service() -> JobAlertsService:
-    return JobAlertsService(JobAlertsRepository())
+async def get_job_alerts_service() -> AsyncIterator[JobAlertsService]:
+    async with db_manager.connection() as conn:
+        yield JobAlertsService(JobAlertsRepository(conn))
 
 
 @router.post("/job-alerts", response_model=JobAlertItem, status_code=status.HTTP_201_CREATED)

@@ -5,12 +5,16 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from app.core.database import db_manager
+from psycopg.rows import dict_row
+
 from app.repositories.base import BaseRepository
 
 
 class RecommendationsRepository(BaseRepository):
     """Batched queries for user signals, active candidate jobs, and feedback."""
+
+    def __init__(self, conn: Any) -> None:
+        super().__init__(conn)
 
     async def get_user_signals(self, user_id: str) -> dict[str, Any]:
         profile = await self.fetch_one(
@@ -186,8 +190,8 @@ class RecommendationsRepository(BaseRepository):
         )
         if exists is None:
             return None
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     INSERT INTO public.job_recommendation_feedback (user_id, job_id, feedback)

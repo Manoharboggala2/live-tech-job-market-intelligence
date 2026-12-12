@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from app.core.database import db_manager
+from psycopg.rows import dict_row
+
 from app.repositories.base import BaseRepository
 
 _APP_SORT_SQL: dict[str, str] = {
@@ -22,6 +23,9 @@ def _escape_like(term: str) -> str:
 
 class SavedJobsRepository(BaseRepository):
     """Parameterized persistence for `saved_jobs` and `job_applications`."""
+
+    def __init__(self, conn: Any) -> None:
+        super().__init__(conn)
 
     async def job_exists(self, job_id: int) -> bool:
         row = await self.fetch_one(
@@ -60,8 +64,8 @@ class SavedJobsRepository(BaseRepository):
         )
 
     async def create_saved_job(self, *, user_id: str, job_id: int) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     INSERT INTO public.saved_jobs (user_id, job_id)
@@ -136,8 +140,8 @@ class SavedJobsRepository(BaseRepository):
         return rows, total
 
     async def delete_saved_job(self, *, user_id: str, job_id: int) -> bool:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     DELETE FROM public.saved_jobs
@@ -191,8 +195,8 @@ class SavedJobsRepository(BaseRepository):
         applied_at: datetime | None,
         notes: str | None,
     ) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     INSERT INTO public.job_applications (
@@ -238,8 +242,8 @@ class SavedJobsRepository(BaseRepository):
             sets.append("notes = %s")
             params.append(notes)
 
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     f"""
                     UPDATE public.job_applications
@@ -255,8 +259,8 @@ class SavedJobsRepository(BaseRepository):
         return await self.get_application(user_id=user_id, application_id=application_id)
 
     async def delete_application(self, *, user_id: str, application_id: str) -> bool:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     DELETE FROM public.job_applications

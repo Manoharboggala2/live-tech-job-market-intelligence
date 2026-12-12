@@ -4,16 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.core.database import db_manager
+from psycopg.rows import dict_row
+
 from app.repositories.base import BaseRepository
 
 
 class ResumesRepository(BaseRepository):
     """Parameterized persistence for resume metadata and extracted skill review."""
 
+    def __init__(self, conn: Any) -> None:
+        super().__init__(conn)
+
     async def record_resume_consent(self, user_id: str) -> None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     INSERT INTO public.user_profiles (
@@ -45,8 +49,8 @@ class ResumesRepository(BaseRepository):
         storage_key: str,
         processing_status: str = "processing",
     ) -> dict[str, Any]:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_resumes
@@ -106,8 +110,8 @@ class ResumesRepository(BaseRepository):
         processing_status: str,
         processing_error: str | None = None,
     ) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_resumes
@@ -169,8 +173,8 @@ class ResumesRepository(BaseRepository):
         )
 
     async def soft_delete_resume(self, *, resume_id: str, user_id: str) -> str | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_resumes
@@ -203,8 +207,8 @@ class ResumesRepository(BaseRepository):
     ) -> None:
         if not detected:
             return
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 for skill_id, confidence in detected:
                     await cur.execute(
                         """
@@ -249,8 +253,8 @@ class ResumesRepository(BaseRepository):
         skill_id: int,
         status: str,
     ) -> dict[str, Any] | None:
-        async with db_manager.transaction() as conn:
-            async with conn.cursor() as cur:
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     """
                     UPDATE public.user_skills us

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import AsyncIterator
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.auth import get_current_user
+from app.core.database import db_manager
 from app.models.auth import UserResponse
 from app.models.recommendations import (
     RecommendationDetailResponse,
@@ -24,8 +27,9 @@ from app.services.recommendations import (
 router = APIRouter(prefix="/api/users/me/recommendations", tags=["recommendations"])
 
 
-def get_recommendations_service() -> RecommendationsService:
-    return RecommendationsService(RecommendationsRepository())
+async def get_recommendations_service() -> AsyncIterator[RecommendationsService]:
+    async with db_manager.connection() as conn:
+        yield RecommendationsService(RecommendationsRepository(conn))
 
 
 @router.get("/summary", response_model=RecommendationSummaryResponse)

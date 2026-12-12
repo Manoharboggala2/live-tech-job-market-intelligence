@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import AsyncIterator
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.auth import get_current_user
+from app.core.database import db_manager
 from app.models.auth import UserResponse
 from app.models.skill_match import (
     JobSkillMatchDetailResponse,
@@ -19,8 +22,9 @@ from app.services.skill_match import SkillMatchJobNotFoundError, SkillMatchServi
 router = APIRouter(prefix="/api/users/me/skill-match", tags=["skill-match"])
 
 
-def get_skill_match_service() -> SkillMatchService:
-    return SkillMatchService(SkillMatchRepository())
+async def get_skill_match_service() -> AsyncIterator[SkillMatchService]:
+    async with db_manager.connection() as conn:
+        yield SkillMatchService(SkillMatchRepository(conn))
 
 
 @router.get("/summary", response_model=SkillMatchSummaryResponse)

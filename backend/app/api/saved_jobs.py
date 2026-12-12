@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import AsyncIterator
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.auth import get_current_user
+from app.core.database import db_manager
 from app.models.auth import UserResponse
 from app.models.saved_jobs import (
     ApplicationSort,
@@ -29,8 +32,9 @@ from app.services.saved_jobs import (
 router = APIRouter(prefix="/api/users/me", tags=["saved-jobs-applications"])
 
 
-def get_saved_jobs_service() -> SavedJobsService:
-    return SavedJobsService(SavedJobsRepository())
+async def get_saved_jobs_service() -> AsyncIterator[SavedJobsService]:
+    async with db_manager.connection() as conn:
+        yield SavedJobsService(SavedJobsRepository(conn))
 
 
 @router.post("/saved-jobs", response_model=SavedJobItem, status_code=status.HTTP_201_CREATED)

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import AsyncIterator
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
 from app.api.auth import get_current_user
 from app.core.config import get_settings
+from app.core.database import db_manager
 from app.models.auth import UserResponse
 from app.models.resumes import (
     DeleteResumeResponse,
@@ -24,10 +27,11 @@ from app.services.resumes import ConsentRequiredError, ResumeNotFoundError, Resu
 router = APIRouter(prefix="/api/users/me", tags=["resumes"])
 
 
-def get_resumes_service() -> ResumesService:
+async def get_resumes_service() -> AsyncIterator[ResumesService]:
     settings = get_settings()
     storage = LocalResumeStorage(settings.resume_storage_dir or None)
-    return ResumesService(ResumesRepository(), storage, settings)
+    async with db_manager.connection() as conn:
+        yield ResumesService(ResumesRepository(conn), storage, settings)
 
 
 @router.post("/resumes", response_model=ResumeUploadResponse, status_code=status.HTTP_201_CREATED)
