@@ -42,7 +42,7 @@ class SavedJobsRepository(BaseRepository):
                    jp.title,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -51,7 +51,7 @@ class SavedJobsRepository(BaseRepository):
                    jp.work_mode,
                    jp.employment_type,
                    jp.posted_date,
-                   jp.source_url AS job_url,
+                   jp.job_url,
                    jp.is_active,
                    sj.saved_at
             FROM public.saved_jobs sj
@@ -115,7 +115,7 @@ class SavedJobsRepository(BaseRepository):
                    jp.title,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -124,7 +124,7 @@ class SavedJobsRepository(BaseRepository):
                    jp.work_mode,
                    jp.employment_type,
                    jp.posted_date,
-                   jp.source_url AS job_url,
+                   jp.job_url,
                    jp.is_active,
                    sj.saved_at
             FROM public.saved_jobs sj
@@ -163,7 +163,7 @@ class SavedJobsRepository(BaseRepository):
                    jp.title,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -171,7 +171,7 @@ class SavedJobsRepository(BaseRepository):
                    COALESCE(loc.country_code, 'XX') AS country_code,
                    jp.work_mode,
                    jp.employment_type,
-                   jp.source_url AS job_url,
+                   jp.job_url,
                    ja.application_status,
                    ja.applied_at,
                    ja.notes,
@@ -326,7 +326,7 @@ class SavedJobsRepository(BaseRepository):
                    jp.title,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -334,7 +334,7 @@ class SavedJobsRepository(BaseRepository):
                    COALESCE(loc.country_code, 'XX') AS country_code,
                    jp.work_mode,
                    jp.employment_type,
-                   jp.source_url AS job_url,
+                   jp.job_url,
                    ja.application_status,
                    ja.applied_at,
                    ja.notes,

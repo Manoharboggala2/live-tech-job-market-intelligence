@@ -34,3 +34,12 @@ See [docs/database/NEON_CONNECTION_SETUP.md](../docs/database/NEON_CONNECTION_SE
 cd backend
 python -m pytest
 ```
+
+## Local Development Server (Windows)
+
+Psycopg 3 async mode requires `SelectorEventLoop` on Windows. Start Uvicorn with the custom loop factory (also configured in `.vscode/launch.json`):
+
+```bash
+cd backend
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --loop app.core.event_loop:create_event_loop
+```

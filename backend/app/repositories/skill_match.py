@@ -17,12 +17,13 @@ class SkillMatchRepository(BaseRepository):
     async def get_confirmed_user_skills(self, user_id: str) -> list[dict[str, Any]]:
         return await self.fetch_all(
             """
-            SELECT DISTINCT s.skill_id, s.name, s.category
+            SELECT s.skill_id, s.name, s.category
             FROM public.user_skills us
             JOIN public.skills s ON s.skill_id = us.skill_id
             WHERE us.user_id = %s
               AND us.status = 'confirmed'
               AND s.is_active = TRUE
+            GROUP BY s.skill_id, s.name, s.category
             ORDER BY LOWER(s.name) ASC
             """,
             (user_id,),
@@ -148,7 +149,7 @@ class SkillMatchRepository(BaseRepository):
                        jp.title,
                        comp.name AS company_name,
                        COALESCE(
-                           NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                           NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                            NULLIF(loc.raw_location, ''),
                            NULLIF(loc.country_name, ''),
                            'Unspecified'
@@ -159,7 +160,7 @@ class SkillMatchRepository(BaseRepository):
                        jp.experience_level,
                        jp.posted_date,
                        jp.first_seen_at,
-                       jp.source_url AS job_url,
+                       jp.job_url,
                        COUNT(DISTINCT s.skill_id)::int AS total_required_skills,
                        COUNT(DISTINCT s.skill_id) FILTER (
                            WHERE s.skill_id = ANY(%s)
@@ -184,7 +185,7 @@ class SkillMatchRepository(BaseRepository):
                 GROUP BY jp.job_id,
                          comp.name,
                          loc.city,
-                         loc.state,
+                         loc.region,
                          loc.raw_location,
                          loc.country_name,
                          loc.country_code
@@ -240,10 +241,11 @@ class SkillMatchRepository(BaseRepository):
             return {}
         rows = await self.fetch_all(
             """
-            SELECT DISTINCT js.job_id, s.skill_id, s.name, s.category
+            SELECT js.job_id, s.skill_id, s.name, s.category
             FROM public.job_skills js
             JOIN public.skills s ON s.skill_id = js.skill_id
             WHERE js.job_id = ANY(%s) AND s.is_active = TRUE
+            GROUP BY js.job_id, s.skill_id, s.name, s.category
             ORDER BY js.job_id ASC, LOWER(s.name) ASC
             """,
             (job_ids,),
@@ -266,7 +268,7 @@ class SkillMatchRepository(BaseRepository):
                    jp.title,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -276,7 +278,7 @@ class SkillMatchRepository(BaseRepository):
                    jp.employment_type,
                    jp.experience_level,
                    jp.posted_date,
-                   jp.source_url AS job_url,
+                   jp.job_url,
                    jp.description
             FROM public.job_postings jp
             JOIN public.companies comp ON comp.company_id = jp.company_id

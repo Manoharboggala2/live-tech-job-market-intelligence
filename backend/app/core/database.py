@@ -4,12 +4,55 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
 from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+_SLOW_ACQUIRE_MS = 500.0
+_SLOW_HOLD_MS = 2000.0
+_SCHEMA_SQLSTATES = frozenset({"42703", "42P01", "42P10", "42883"})
+
+
+def classify_database_error(exc: BaseException) -> tuple[str, str | None]:
+    """Classify a database/pool exception into a diagnostic kind and optional SQLSTATE."""
+    from psycopg import DataError, Error as PsycopgError, InterfaceError, OperationalError, ProgrammingError
+    from psycopg_pool import PoolClosed, PoolTimeout
+
+    if isinstance(exc, PoolTimeout):
+        return "pool_exhaustion", None
+    if isinstance(exc, PoolClosed):
+        return "pool_closed", None
+    if isinstance(exc, asyncio.TimeoutError):
+        return "application_timeout", None
+    if isinstance(exc, PsycopgError):
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate in _SCHEMA_SQLSTATES:
+            return "schema_mismatch", sqlstate
+        if isinstance(exc, (OperationalError, InterfaceError)) or (
+            isinstance(sqlstate, str) and sqlstate.startswith(("08", "57"))
+        ):
+            return "connectivity_failure", sqlstate
+        if isinstance(exc, (ProgrammingError, DataError)):
+            return "sql_execution_failure", sqlstate
+        return "database_error", sqlstate
+    if isinstance(exc, OSError):
+        return "connectivity_failure", None
+    return "unexpected_error", None
+
+
+def is_connectivity_or_pool_error(exc: BaseException) -> bool:
+    """Return True when an exception indicates pool/connectivity/timeout unavailability."""
+    kind, _ = classify_database_error(exc)
+    return kind in {
+        "pool_exhaustion",
+        "pool_closed",
+        "application_timeout",
+        "connectivity_failure",
+    }
 
 
 class DatabaseUnavailableError(RuntimeError):
@@ -114,6 +157,23 @@ class DatabaseManager:
                     self._pool = None
                     logger.info("PostgreSQL connection pool closed.")
 
+    def get_pool_stats(self) -> dict[str, int]:
+        """Return safe non-sensitive pool counters when available."""
+        if self._pool is None or not hasattr(self._pool, "get_stats"):
+            return {}
+        try:
+            stats = self._pool.get_stats()
+        except Exception:
+            return {}
+        if not isinstance(stats, dict):
+            return {}
+        out: dict[str, int] = {}
+        for key in ("pool_size", "pool_available", "requests_waiting"):
+            val = stats.get(key)
+            if isinstance(val, int):
+                out[key] = val
+        return out
+
     @asynccontextmanager
     async def connection(self) -> AsyncIterator[Any]:
         """Yield a pooled PostgreSQL connection, attempting lazy pool recovery if needed."""
@@ -127,19 +187,54 @@ class DatabaseManager:
         from psycopg import Error as PsycopgError
         from psycopg_pool import PoolClosed, PoolTimeout
 
+        acquire_start = time.perf_counter()
+        hold_start: float | None = None
         try:
             async with self._pool.connection() as conn:
+                acquire_ms = round((time.perf_counter() - acquire_start) * 1000.0, 2)
+                if acquire_ms >= _SLOW_ACQUIRE_MS:
+                    logger.warning(
+                        "Slow database connection acquisition",
+                        extra={"db_acquire_ms": acquire_ms, **self.get_pool_stats()},
+                    )
+                hold_start = time.perf_counter()
                 yield conn
         except DatabaseUnavailableError:
             raise
         except (PsycopgError, PoolTimeout, PoolClosed, asyncio.TimeoutError, OSError) as exc:
-            logger.warning("Database connection error (%s)", type(exc).__name__)
-            raise DatabaseUnavailableError(
-                "Database connection is temporarily unavailable."
-            ) from exc
-        except Exception as exc:
-            logger.warning("Unexpected database connection error (%s)", type(exc).__name__)
+            elapsed_ms = round((time.perf_counter() - acquire_start) * 1000.0, 2)
+            failure_kind, sqlstate = classify_database_error(exc)
+            extra_fields: dict[str, Any] = {
+                "error_type": type(exc).__name__,
+                "db_failure_kind": failure_kind,
+                "db_acquire_ms": elapsed_ms if hold_start is None else round((hold_start - acquire_start) * 1000.0, 2),
+                **self.get_pool_stats(),
+            }
+            if hold_start is not None:
+                extra_fields["db_hold_ms"] = round((time.perf_counter() - hold_start) * 1000.0, 2)
+            if sqlstate is not None:
+                extra_fields["sqlstate"] = sqlstate
+            logger.warning("Database connection error (%s)", type(exc).__name__, extra=extra_fields)
+            if is_connectivity_or_pool_error(exc) or failure_kind == "database_error":
+                raise DatabaseUnavailableError(
+                    "Database connection is temporarily unavailable."
+                ) from exc
             raise
+        except Exception as exc:
+            logger.warning(
+                "Unexpected database connection error (%s)",
+                type(exc).__name__,
+                extra={"error_type": type(exc).__name__, **self.get_pool_stats()},
+            )
+            raise
+        finally:
+            if hold_start is not None:
+                hold_ms = round((time.perf_counter() - hold_start) * 1000.0, 2)
+                if hold_ms >= _SLOW_HOLD_MS:
+                    logger.warning(
+                        "Long database connection hold",
+                        extra={"db_hold_ms": hold_ms, **self.get_pool_stats()},
+                    )
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[Any]:

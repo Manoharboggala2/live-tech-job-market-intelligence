@@ -6,8 +6,26 @@ import json
 import logging
 import re
 import sys
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
+
+_request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+
+
+def get_request_id() -> str | None:
+    """Return the active request ID for the current async context, if any."""
+    return _request_id_var.get()
+
+
+def set_request_id(request_id: str | None) -> Any:
+    """Bind a request ID to the current async context and return its reset token."""
+    return _request_id_var.set(request_id)
+
+
+def reset_request_id(token: Any) -> None:
+    """Restore the previous request ID context."""
+    _request_id_var.reset(token)
 
 _DSN_CREDENTIAL_PATTERN = re.compile(
     r"(?i)\b((?:postgres|postgresql)(?:\+[a-z0-9_]+)?://[^:\s/@]+:)([^@\s]+)(@)"
@@ -53,6 +71,14 @@ class StructuredJsonFormatter(logging.Formatter):
         "duration_ms",
         "cache_status",
         "error_type",
+        "sqlstate",
+        "db_failure_kind",
+        "db_acquire_ms",
+        "db_hold_ms",
+        "db_query_ms",
+        "pool_size",
+        "pool_available",
+        "requests_waiting",
     )
 
     def format(self, record: logging.LogRecord) -> str:
@@ -62,6 +88,9 @@ class StructuredJsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": redact_secrets(record.getMessage()),
         }
+        ctx_request_id = get_request_id()
+        if ctx_request_id is not None:
+            payload["request_id"] = ctx_request_id
         for field in self._EXTRA_FIELDS:
             val = getattr(record, field, None)
             if val is not None:

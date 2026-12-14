@@ -38,10 +38,11 @@ class RecommendationsRepository(BaseRepository):
         )
         confirmed_skills = await self.fetch_all(
             """
-            SELECT DISTINCT s.skill_id, s.name, s.category
+            SELECT s.skill_id, s.name, s.category
             FROM public.user_skills us
             JOIN public.skills s ON s.skill_id = us.skill_id
             WHERE us.user_id = %s AND us.status = 'confirmed' AND s.is_active = TRUE
+            GROUP BY s.skill_id, s.name, s.category
             ORDER BY LOWER(s.name) ASC
             """,
             (user_id,),
@@ -103,7 +104,7 @@ class RecommendationsRepository(BaseRepository):
                    jp.technology_role,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -114,7 +115,7 @@ class RecommendationsRepository(BaseRepository):
                    jp.experience_level,
                    jp.posted_date,
                    jp.first_seen_at,
-                   jp.source_url AS job_url
+                   jp.job_url
             FROM public.job_postings jp
             JOIN public.companies comp ON comp.company_id = jp.company_id
             LEFT JOIN public.locations loc ON loc.location_id = jp.location_id
@@ -136,7 +137,7 @@ class RecommendationsRepository(BaseRepository):
                    jp.technology_role,
                    comp.name AS company_name,
                    COALESCE(
-                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.state)), ''),
+                       NULLIF(TRIM(BOTH ', ' FROM CONCAT_WS(', ', loc.city, loc.region)), ''),
                        NULLIF(loc.raw_location, ''),
                        NULLIF(loc.country_name, ''),
                        'Unspecified'
@@ -147,7 +148,7 @@ class RecommendationsRepository(BaseRepository):
                    jp.experience_level,
                    jp.posted_date,
                    jp.first_seen_at,
-                   jp.source_url AS job_url,
+                   jp.job_url,
                    jp.description
             FROM public.job_postings jp
             JOIN public.companies comp ON comp.company_id = jp.company_id
@@ -162,10 +163,11 @@ class RecommendationsRepository(BaseRepository):
             return {}
         rows = await self.fetch_all(
             """
-            SELECT DISTINCT js.job_id, s.skill_id, s.name, s.category
+            SELECT js.job_id, s.skill_id, s.name, s.category
             FROM public.job_skills js
             JOIN public.skills s ON s.skill_id = js.skill_id
             WHERE js.job_id = ANY(%s) AND s.is_active = TRUE
+            GROUP BY js.job_id, s.skill_id, s.name, s.category
             ORDER BY js.job_id ASC, LOWER(s.name) ASC
             """,
             (job_ids,),

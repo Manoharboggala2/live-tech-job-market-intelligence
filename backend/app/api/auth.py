@@ -110,11 +110,7 @@ def _extract_bearer_token(authorization: str | None) -> str:
     return parts[1].strip()
 
 
-async def get_current_user(
-    authorization: str | None = Header(default=None),
-    service: AuthService = Depends(get_auth_service),
-) -> UserResponse:
-    token = _extract_bearer_token(authorization)
+async def _authenticate_with_service(service: AuthService, token: str) -> UserResponse:
     try:
         return await service.get_current_user(token)
     except InvalidTokenError as exc:
@@ -123,6 +119,25 @@ async def get_current_user(
             detail="Invalid or expired access token.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+
+
+async def get_current_user(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> UserResponse:
+    """Authenticate bearer token and release the pooled DB connection before the route runs."""
+    token = _extract_bearer_token(authorization)
+    override = request.app.dependency_overrides.get(get_auth_service)
+    if override is not None:
+        service = override()
+        if hasattr(service, "__await__"):
+            service = await service
+        return await _authenticate_with_service(service, token)
+
+    settings = get_settings()
+    async with db_manager.connection() as conn:
+        service = AuthService(AuthRepository(conn), settings)
+        return await _authenticate_with_service(service, token)
 
 
 @router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)

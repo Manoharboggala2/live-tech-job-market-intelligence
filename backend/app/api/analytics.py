@@ -12,7 +12,13 @@ from psycopg import Error as PsycopgError
 from psycopg_pool import PoolClosed, PoolTimeout
 
 from app.core.cache import analytics_cache
-from app.core.database import DatabaseManager, DatabaseUnavailableError, db_manager
+from app.core.database import (
+    DatabaseManager,
+    DatabaseUnavailableError,
+    classify_database_error,
+    db_manager,
+    is_connectivity_or_pool_error,
+)
 from app.models.analytics import (
     CompaniesResponse,
     DataQualityResponse,
@@ -86,10 +92,12 @@ class _LazyAnalyticsRepository:
             except DatabaseUnavailableError:
                 raise
             except (PsycopgError, PoolTimeout, PoolClosed, asyncio.TimeoutError, OSError) as exc:
-                self._provider.mark_error(exc)
-                raise DatabaseUnavailableError(
-                    "Database connection is temporarily unavailable."
-                ) from exc
+                if is_connectivity_or_pool_error(exc):
+                    self._provider.mark_error(exc)
+                    raise DatabaseUnavailableError(
+                        "Database connection is temporarily unavailable."
+                    ) from exc
+                raise
 
         return _delegated
 
@@ -104,11 +112,15 @@ async def get_analytics_service() -> AsyncIterator[AnalyticsService]:
 
 
 def _handle_service_error(endpoint: str, exc: Exception) -> HTTPException:
-    logger.warning(
-        "Analytics request failed on %s",
-        endpoint,
-        extra={"error_type": type(exc).__name__},
-    )
+    cause = exc.__cause__ if isinstance(exc, DatabaseUnavailableError) and exc.__cause__ is not None else exc
+    failure_kind, sqlstate = classify_database_error(cause)
+    extra: dict[str, Any] = {
+        "error_type": type(cause).__name__,
+        "db_failure_kind": failure_kind,
+    }
+    if sqlstate is not None:
+        extra["sqlstate"] = sqlstate
+    logger.warning("Analytics request failed on %s", endpoint, extra=extra)
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Analytics service temporarily unavailable.",

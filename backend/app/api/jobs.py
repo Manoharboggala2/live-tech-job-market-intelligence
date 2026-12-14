@@ -11,7 +11,13 @@ from psycopg import Error as PsycopgError
 from psycopg_pool import PoolClosed, PoolTimeout
 
 from app.core.cache import analytics_cache
-from app.core.database import DatabaseManager, DatabaseUnavailableError, db_manager
+from app.core.database import (
+    DatabaseManager,
+    DatabaseUnavailableError,
+    classify_database_error,
+    db_manager,
+    is_connectivity_or_pool_error,
+)
 from app.models.jobs import JobDetailResponse, JobFiltersResponse, JobsListResponse
 from app.repositories.jobs import JobsRepository
 from app.services.jobs import JobNotFoundError, JobsService
@@ -69,10 +75,12 @@ class _LazyJobsRepository:
             except DatabaseUnavailableError:
                 raise
             except (PsycopgError, PoolTimeout, PoolClosed, asyncio.TimeoutError, OSError) as exc:
-                self._provider.mark_error(exc)
-                raise DatabaseUnavailableError(
-                    "Database connection is temporarily unavailable."
-                ) from exc
+                if is_connectivity_or_pool_error(exc):
+                    self._provider.mark_error(exc)
+                    raise DatabaseUnavailableError(
+                        "Database connection is temporarily unavailable."
+                    ) from exc
+                raise
 
         return _delegated
 
@@ -86,11 +94,15 @@ async def get_jobs_service() -> AsyncIterator[JobsService]:
 
 
 def _handle_jobs_error(endpoint: str, exc: Exception) -> HTTPException:
-    logger.warning(
-        "Job Explorer request failed on %s",
-        endpoint,
-        extra={"error_type": type(exc).__name__},
-    )
+    cause = exc.__cause__ if isinstance(exc, DatabaseUnavailableError) and exc.__cause__ is not None else exc
+    failure_kind, sqlstate = classify_database_error(cause)
+    extra: dict[str, Any] = {
+        "error_type": type(cause).__name__,
+        "db_failure_kind": failure_kind,
+    }
+    if sqlstate is not None:
+        extra["sqlstate"] = sqlstate
+    logger.warning("Job Explorer request failed on %s", endpoint, extra=extra)
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Job Explorer service temporarily unavailable.",

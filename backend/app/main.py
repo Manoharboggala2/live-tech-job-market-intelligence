@@ -8,9 +8,10 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
+from app.core.event_loop import configure_windows_event_loop_policy
+
 # psycopg async requires SelectorEventLoop on Windows instead of ProactorEventLoop
-if sys.platform == "win32":
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+configure_windows_event_loop_policy()
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,7 +30,7 @@ from app.api.users import router as users_router
 from app.core.cache import analytics_cache
 from app.core.config import get_settings
 from app.core.database import DatabaseUnavailableError, db_manager
-from app.core.logging import configure_logging
+from app.core.logging import configure_logging, reset_request_id, set_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def request_observability_middleware(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+        token = set_request_id(request_id)
         start = time.perf_counter()
         try:
             response = await call_next(request)
@@ -96,6 +98,8 @@ def create_app() -> FastAPI:
                 },
             )
             raise
+        finally:
+            reset_request_id(token)
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         response.headers["X-Request-ID"] = request_id
@@ -120,17 +124,24 @@ def create_app() -> FastAPI:
     async def handle_database_unavailable(
         request: Request, exc: DatabaseUnavailableError
     ) -> JSONResponse:
+        path = request.url.path
+        if path.startswith("/api/analytics"):
+            detail = "Analytics service temporarily unavailable."
+        elif path.startswith("/api/jobs"):
+            detail = "Job Explorer service temporarily unavailable."
+        else:
+            detail = "Database service temporarily unavailable."
         logger.warning(
             "Database unavailable for request",
             extra={
                 "method": request.method,
-                "path": request.url.path,
+                "path": path,
                 "error_type": type(exc).__name__,
             },
         )
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={"detail": "Analytics service temporarily unavailable."},
+            content={"detail": detail},
         )
 
     app.include_router(health_router)
@@ -147,3 +158,15 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    settings = get_settings()
+    uvicorn.run(
+        "app.main:app",
+        host=settings.api_host,
+        port=settings.api_port,
+        loop="app.core.event_loop:create_event_loop" if sys.platform == "win32" else "auto",
+    )
