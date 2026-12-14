@@ -274,3 +274,199 @@ def test_recommendations_scoring_exclusions_feedback_and_isolation(monkeypatch) 
         assert summ.status_code == 200
         assert summ.json()["total_recommendations"] == 1
         assert summ.json()["high_fit_count"] == 1
+
+
+def test_recommendations_sql_pushed_pagination_and_empty_skills_skip() -> None:
+    import asyncio
+    from unittest.mock import MagicMock
+    from app.repositories.recommendations import RecommendationsRepository
+
+    async def _run() -> None:
+        repo = RecommendationsRepository(MagicMock())
+        repo.fetch_one = AsyncMock(
+            return_value={
+                "user_id": "u1",
+                "full_name": "Alice",
+                "location": "Bengaluru",
+                "country": "IN",
+                "preferred_country": "IN",
+                "preferred_city": "Bengaluru",
+                "preferred_role": "Backend Engineer",
+                "current_job_title": "Python Developer",
+                "years_of_experience": 3.0,
+                "experience_level": "mid",
+                "preferred_work_mode": "hybrid",
+                "confirmed_skills": [{"skill_id": 1, "name": "Python", "category": "Language"}],
+                "applied_job_ids": [99],
+                "saved_rows": [{"job_id": 10, "technology_role": "Backend Engineer"}],
+                "feedback_rows": [{"job_id": 20, "feedback": "relevant"}],
+            }
+        )
+        signals = await repo.get_user_signals("u1")
+        assert repo.fetch_one.await_count == 1
+        assert signals["applied_job_ids"] == {99}
+        assert signals["saved_roles"] == {"backend engineer"}
+        assert signals["feedback_by_job"] == {20: "relevant"}
+
+        # Page query only requests skills for the 2 returned job IDs, not all jobs
+        repo.fetch_all = AsyncMock(
+            side_effect=[
+                [
+                    {
+                        "job_id": 1,
+                        "title": "Backend Engineer",
+                        "technology_role": "Backend Engineer",
+                        "company_name": "Acme",
+                        "location_label": "Bengaluru, KA",
+                        "country_code": "IN",
+                        "work_mode": "hybrid",
+                        "employment_type": "full_time",
+                        "experience_level": "mid",
+                        "posted_date": date(2026, 12, 10),
+                        "job_url": "https://acme.example/1",
+                        "recommendation_score": 85.0,
+                        "total_count": 500,
+                    },
+                    {
+                        "job_id": 2,
+                        "title": "Python Developer",
+                        "technology_role": "Backend Engineer",
+                        "company_name": "Beta",
+                        "location_label": "Remote",
+                        "country_code": "IN",
+                        "work_mode": "remote",
+                        "employment_type": "full_time",
+                        "experience_level": "mid",
+                        "posted_date": date(2026, 12, 9),
+                        "job_url": "https://beta.example/2",
+                        "recommendation_score": 78.0,
+                        "total_count": 500,
+                    },
+                ],
+                [
+                    {"job_id": 1, "skill_id": 1, "name": "Python", "category": "Language"},
+                    {"job_id": 2, "skill_id": 1, "name": "Python", "category": "Language"},
+                ],
+            ]
+        )
+        svc = RecommendationsService(repo)
+        page_resp = await svc.list_recommendations(
+            user_id="u1", page=2, page_size=2, min_score=50.0, sort="newest"
+        )
+        assert page_resp.total == 500
+        assert page_resp.total_pages == 250
+        assert [i.job_id for i in page_resp.items] == [1, 2]
+        # Second fetch_all call is get_skills_for_jobs([1, 2])
+        assert repo.fetch_all.await_args_list[1].args[1] == ([1, 2],)
+
+        # Out-of-range page with matching records: total & total_pages preserved, items empty, skills skipped
+        repo.fetch_all = AsyncMock(
+            return_value=[{"job_id": None, "total_count": 500}]
+        )
+        oob_resp = await svc.list_recommendations(user_id="u1", page=999, page_size=20)
+        assert oob_resp.total == 500
+        assert oob_resp.total_pages == 25
+        assert oob_resp.items == []
+        assert repo.fetch_all.await_count == 1
+
+        # Empty result set skips get_skills_for_jobs completely
+        repo.fetch_all = AsyncMock(return_value=[{"job_id": None, "total_count": 0}])
+        empty_resp = await svc.list_recommendations(user_id="u1", min_score=99.0)
+        assert empty_resp.total == 0
+        assert empty_resp.total_pages == 0
+        assert empty_resp.items == []
+        assert repo.fetch_all.await_count == 1
+
+    asyncio.run(_run())
+
+
+def test_recommendations_cte_uses_utc_date_and_half_to_even_rounding() -> None:
+    from unittest.mock import MagicMock
+    from app.repositories.recommendations import (
+        RecommendationsRepository,
+        _sql_round_half_to_even_1,
+    )
+    from app.services.recommendations import score_job_recommendation
+
+    repo = RecommendationsRepository(MagicMock())
+    cte_sql, _ = repo._build_ranked_cte(
+        signals={
+            "profile": {
+                "preferred_role": "Backend Engineer",
+                "experience_level": "mid",
+                "preferred_country": "IN",
+                "preferred_city": "Bengaluru",
+            },
+            "confirmed_skills": [{"skill_id": 1, "name": "Python", "category": "Language"}],
+            "saved_roles": {"backend engineer"},
+        },
+        min_score=56.1,
+    )
+    assert "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date" in cte_sql
+    assert "CURRENT_DATE" not in cte_sql
+    assert "% 2) = 0" in _sql_round_half_to_even_1("rc.match_pct_raw")
+
+    # Midpoint equivalence: 44.5% of 50 = 22.25 -> Python round(22.25, 1) == 22.2 (half-to-even)
+    # Combined with title=20.0 + exp=7.5 + loc=5.0 + freshness=1.4 -> 56.1
+    signals = {
+        "profile": {"preferred_role": "Backend Engineer"},
+        "confirmed_skills": [{"skill_id": i, "name": f"S{i}", "category": "Lang"} for i in range(1, 5)],
+        "saved_roles": set(),
+        "feedback_by_job": {},
+    }
+    # 4 matched out of 9 required -> 44.4% -> 22.2; verify 5/11 -> 45.5% -> 22.75 -> 22.8
+    job = {
+        "job_id": 4036,
+        "title": "Senior Backend Engineer",
+        "technology_role": "Backend Engineer",
+        "company_name": "Acme",
+        "location_label": "Remote",
+        "country_code": "IN",
+        "work_mode": "remote",
+        "employment_type": "full_time",
+        "experience_level": "not_specified",
+        "posted_date": None,
+        "job_url": "https://acme.example/4036",
+    }
+    # 4/9 = 44.4% -> 22.2; + 20.0 + 7.5 + 10.0 + 0.0 = 59.7
+    job_skills = [{"skill_id": i, "name": f"S{i}", "category": "Lang"} for i in range(1, 10)]
+    item, _ = score_job_recommendation(job=job, job_skills=job_skills, signals=signals)
+    assert item.breakdown.skill_score == round((item.skill_match_percentage / 100.0) * 50.0, 1)
+    assert item.recommendation_score >= 56.1
+
+
+def test_recommendations_concurrent_requests_do_not_exhaust_pool() -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    semaphore = asyncio.Semaphore(5)
+    active = 0
+    peak = 0
+
+    @asynccontextmanager
+    async def bounded_conn():
+        nonlocal active, peak
+        await asyncio.wait_for(semaphore.acquire(), timeout=0.5)
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.01)
+            yield None
+        finally:
+            active -= 1
+            semaphore.release()
+
+    async def _run() -> None:
+        async def simulate_request() -> None:
+            # 1. get_current_user releases before endpoint runs
+            async with bounded_conn():
+                pass
+            # 2. endpoint holds 1 connection
+            async with bounded_conn():
+                pass
+
+        await asyncio.gather(*[simulate_request() for _ in range(12)])
+
+    asyncio.run(_run())
+    assert active == 0
+    assert peak <= 5

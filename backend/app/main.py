@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.analytics import router as analytics_router
 from app.api.auth import router as auth_router
+from app.api.career_intelligence import router as career_intelligence_router
 from app.api.health import router as health_router
 from app.api.job_alerts import router as job_alerts_router
 from app.api.jobs import router as jobs_router
@@ -152,6 +153,7 @@ def create_app() -> FastAPI:
     app.include_router(skill_match_router)
     app.include_router(job_alerts_router)
     app.include_router(recommendations_router)
+    app.include_router(career_intelligence_router)
     app.include_router(analytics_router)
     app.include_router(jobs_router)
     return app

@@ -27,6 +27,12 @@ const pageTitles: Record<string, string> = {
   '/job-alerts': 'Job Alerts',
   '/notifications': 'Notifications',
   '/recommendations': 'Recommended Jobs',
+  '/career-intelligence': 'Career Intelligence',
+  '/career-intelligence/readiness': 'Career Readiness',
+  '/career-intelligence/missions': 'Weekly Missions',
+  '/career-intelligence/skill-demand': 'Skill Demand Radar',
+  '/career-intelligence/progress': 'Career Progress',
+  '/career-intelligence/reports': 'Weekly Career Reports',
 };
 
 export default function TopNav() {

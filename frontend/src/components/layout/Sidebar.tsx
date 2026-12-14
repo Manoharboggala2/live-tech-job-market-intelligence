@@ -18,9 +18,20 @@ import {
   Sparkles,
   Menu,
   X,
+  Compass,
+  ChevronDown,
 } from 'lucide-react';
 import { useState } from 'react';
 import { useOptionalAuth } from '../../context/AuthContext';
+
+const careerSubItems = [
+  { label: 'Overview', path: '/career-intelligence' },
+  { label: 'Readiness Score', path: '/career-intelligence/readiness' },
+  { label: 'Weekly Missions', path: '/career-intelligence/missions' },
+  { label: 'Skill Demand', path: '/career-intelligence/skill-demand' },
+  { label: 'Progress Timeline', path: '/career-intelligence/progress' },
+  { label: 'Weekly Reports', path: '/career-intelligence/reports' },
+];
 
 const navItems = [
   { label: 'Market Overview', path: '/market-overview', icon: BarChart3 },
@@ -34,6 +45,9 @@ const navItems = [
 export default function Sidebar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
+  const [careerOpen, setCareerOpen] = useState(() =>
+    location.pathname.startsWith('/career-intelligence')
+  );
   const auth = useOptionalAuth();
   const isAuthenticated = auth?.isAuthenticated ?? false;
 
@@ -90,6 +104,57 @@ export default function Sidebar() {
             </NavLink>
           );
         })}
+        {isAuthenticated && (
+          <div className="pt-1">
+            <button
+              type="button"
+              aria-expanded={careerOpen}
+              onClick={() => setCareerOpen((prev) => !prev)}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors border ${
+                location.pathname.startsWith('/career-intelligence')
+                  ? 'bg-blue-500/15 text-blue-400 border-blue-500/20'
+                  : 'text-slate-300 hover:bg-slate-700/50 hover:text-white border-transparent'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <Compass
+                  size={18}
+                  className={
+                    location.pathname.startsWith('/career-intelligence')
+                      ? 'text-blue-400'
+                      : 'text-slate-400'
+                  }
+                />
+                <span>Career Intelligence</span>
+              </span>
+              <ChevronDown
+                size={15}
+                className={`transition-transform ${careerOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {careerOpen && (
+              <div className="mt-1 ml-4 pl-3 border-l border-slate-700/70 space-y-1">
+                {careerSubItems.map((sub) => {
+                  const active = location.pathname === sub.path;
+                  return (
+                    <NavLink
+                      key={sub.path}
+                      to={sub.path}
+                      onClick={() => setMobileOpen(false)}
+                      className={`block px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-blue-500/15 text-blue-300'
+                          : 'text-slate-400 hover:text-white hover:bg-slate-700/40'
+                      }`}
+                    >
+                      {sub.label}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </nav>
 
       {/* Footer */}

@@ -1,0 +1,91 @@
+# Career Intelligence Batch Automation (Daily Readiness Snapshots & Weekly Career Reports).
+# Scheduled runs remain INACTIVE unless ENABLE_CAREER_INTELLIGENCE_BATCH == 'true'.
+# Manual dry-run (workflow_dispatch, dry_run=true) works safely without database writes.
+# Manual live execution (workflow_dispatch, dry_run=false) requires BOTH
+# ALLOW_MANUAL_LIVE_CAREER_BATCH == 'true' AND confirm_live == 'LIVE_BATCH_CONFIRMED'.
+name: Career Intelligence Batch
+
+on:
+  schedule:
+    # 19:45 UTC daily readiness snapshots
+    - cron: '45 19 * * *'
+    # 20:15 UTC Mondays weekly career reports (completed Monday-Sunday ISO week)
+    - cron: '15 20 * * 1'
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Batch task to execute"
+        required: true
+        default: "daily-snapshots"
+        type: choice
+        options:
+          - daily-snapshots
+          - weekly-reports
+      dry_run:
+        description: "Run in read-only dry-run mode (true/false)"
+        required: false
+        default: true
+        type: boolean
+      confirm_live:
+        description: "Type LIVE_BATCH_CONFIRMED to permit live Neon batch writes"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: career-intelligence-batch
+  cancel-in-progress: false
+
+jobs:
+  career-intelligence-batch:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ENABLE_CAREER_INTELLIGENCE_BATCH == 'true' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+
+      - name: Determine task and authorization flags
+        id: resolve
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            if [ "${{ github.event.schedule }}" = "15 20 * * 1" ]; then
+              echo "task=weekly-reports" >> "$GITHUB_OUTPUT"
+            else
+              echo "task=daily-snapshots" >> "$GITHUB_OUTPUT"
+            fi
+            echo "mode_flag=--confirm-live" >> "$GITHUB_OUTPUT"
+          else
+            echo "task=${{ inputs.task }}" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "mode_flag=--dry-run" >> "$GITHUB_OUTPUT"
+            else
+              if [ "${{ vars.ALLOW_MANUAL_LIVE_CAREER_BATCH }}" != "true" ] || [ "${{ inputs.confirm_live }}" != "LIVE_BATCH_CONFIRMED" ]; then
+                echo "Manual live batch blocked: requires ALLOW_MANUAL_LIVE_CAREER_BATCH=true and confirm_live=LIVE_BATCH_CONFIRMED." >&2
+                exit 1
+              fi
+              echo "mode_flag=--confirm-live" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Run Career Intelligence batch
+        env:
+          APP_ENV: production
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python -m app.jobs.career_intelligence_batch --task "${{ steps.resolve.outputs.task }}" ${{ steps.resolve.outputs.mode_flag }}

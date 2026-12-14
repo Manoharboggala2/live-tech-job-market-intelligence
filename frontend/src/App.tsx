@@ -1,4 +1,6 @@
+import { Suspense, lazy } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
+import LoadingState from './components/common/LoadingState';
 import Layout from './components/layout/Layout';
 import MarketOverview from './pages/MarketOverview';
 import JobExplorer from './pages/JobExplorer';
@@ -29,6 +31,25 @@ import { AuthProvider } from './context/AuthContext';
 import { FiltersProvider } from './context/FiltersContext';
 import { BackendStatusProvider } from './context/BackendStatusContext';
 
+const CareerIntelligenceOverviewPage = lazy(
+  () => import('./features/career-intelligence/pages/CareerIntelligenceOverviewPage')
+);
+const CareerReadinessPage = lazy(
+  () => import('./features/career-intelligence/pages/CareerReadinessPage')
+);
+const WeeklyMissionsPage = lazy(
+  () => import('./features/career-intelligence/pages/WeeklyMissionsPage')
+);
+const SkillDemandRadarPage = lazy(
+  () => import('./features/career-intelligence/pages/SkillDemandRadarPage')
+);
+const CareerProgressPage = lazy(
+  () => import('./features/career-intelligence/pages/CareerProgressPage')
+);
+const WeeklyCareerReportPage = lazy(
+  () => import('./features/career-intelligence/pages/WeeklyCareerReportPage')
+);
+
 export default function App() {
   return (
     <BackendStatusProvider>
@@ -55,6 +76,54 @@ export default function App() {
                 <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/recommendations" element={<RecommendationsPage />} />
                 <Route path="/recommendations/jobs/:jobId" element={<RecommendationDetailPage />} />
+                <Route
+                  path="/career-intelligence"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Career Intelligence..." />}>
+                      <CareerIntelligenceOverviewPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/career-intelligence/readiness"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Career Readiness..." />}>
+                      <CareerReadinessPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/career-intelligence/missions"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Weekly Missions..." />}>
+                      <WeeklyMissionsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/career-intelligence/skill-demand"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Skill Demand Radar..." />}>
+                      <SkillDemandRadarPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/career-intelligence/progress"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Career Progress..." />}>
+                      <CareerProgressPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/career-intelligence/reports"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Weekly Reports..." />}>
+                      <WeeklyCareerReportPage />
+                    </Suspense>
+                  }
+                />
               </Route>
               <Route path="/skill-explorer" element={<SkillExplorer />} />
               <Route path="/remote-intelligence" element={<RemoteIntelligence />} />

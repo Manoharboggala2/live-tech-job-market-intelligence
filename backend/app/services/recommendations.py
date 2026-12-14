@@ -232,6 +232,14 @@ class RecommendationsService:
     def __init__(self, repo: RecommendationsRepository) -> None:
         self._repo = repo
 
+    @staticmethod
+    def _excluded_job_ids(signals: dict[str, Any]) -> set[int]:
+        excluded = set(signals["applied_job_ids"])
+        for jid, fb in signals["feedback_by_job"].items():
+            if fb in {"not_relevant", "already_applied"}:
+                excluded.add(jid)
+        return excluded
+
     async def _score_all(
         self,
         *,
@@ -242,10 +250,7 @@ class RecommendationsService:
         sort: str = "score_desc",
     ) -> tuple[list[RecommendationItem], dict[str, Any]]:
         signals = await self._repo.get_user_signals(user_id)
-        excluded = set(signals["applied_job_ids"])
-        for jid, fb in signals["feedback_by_job"].items():
-            if fb in {"not_relevant", "already_applied"}:
-                excluded.add(jid)
+        excluded = self._excluded_job_ids(signals)
 
         jobs, skills_map = await self._repo.list_candidate_jobs(
             country=country,
@@ -299,6 +304,37 @@ class RecommendationsService:
         page: int = 1,
         page_size: int = 20,
     ) -> RecommendationListResponse:
+        if hasattr(self._repo, "list_ranked_recommendations"):
+            signals = await self._repo.get_user_signals(user_id)
+            excluded = self._excluded_job_ids(signals)
+            rows, total, skills_map = await self._repo.list_ranked_recommendations(
+                signals=signals,
+                country=country,
+                experience_level=experience_level,
+                excluded_job_ids=excluded,
+                min_score=min_score,
+                sort=sort,
+                page=page,
+                page_size=page_size,
+            )
+            items = [
+                score_job_recommendation(
+                    job=job,
+                    job_skills=skills_map.get(int(job["job_id"]), []),
+                    signals=signals,
+                )[0]
+                for job in rows
+            ]
+            total_pages = math.ceil(total / page_size) if total > 0 else 0
+            return RecommendationListResponse(
+                items=items,
+                total=total,
+                page=page,
+                page_size=page_size,
+                total_pages=total_pages,
+                has_sufficient_profile=_has_sufficient_profile(signals),
+            )
+
         scored, signals = await self._score_all(
             user_id=user_id,
             country=country,
@@ -319,6 +355,34 @@ class RecommendationsService:
         )
 
     async def get_summary(self, user_id: str) -> RecommendationSummaryResponse:
+        if hasattr(self._repo, "get_summary_recommendations"):
+            signals = await self._repo.get_user_signals(user_id)
+            excluded = self._excluded_job_ids(signals)
+            rows, total, high_fit, avg_score, skills_map = (
+                await self._repo.get_summary_recommendations(
+                    signals=signals,
+                    excluded_job_ids=excluded,
+                    top_limit=5,
+                )
+            )
+            top_items = [
+                score_job_recommendation(
+                    job=job,
+                    job_skills=skills_map.get(int(job["job_id"]), []),
+                    signals=signals,
+                )[0]
+                for job in rows
+            ]
+            return RecommendationSummaryResponse(
+                total_recommendations=total,
+                high_fit_count=high_fit,
+                average_score=avg_score,
+                confirmed_skills_count=len(signals["confirmed_skills"]),
+                has_sufficient_profile=_has_sufficient_profile(signals),
+                top_recommendations=top_items,
+                formula_summary=FORMULA_SUMMARY,
+            )
+
         scored, signals = await self._score_all(user_id=user_id)
         total = len(scored)
         high_fit = sum(1 for r in scored if r.recommendation_score >= 70.0)
