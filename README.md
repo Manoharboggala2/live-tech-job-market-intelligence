@@ -42,3 +42,9 @@ To create a production build:
 cd frontend
 npm run build
 ```
+
+## Career Intelligence & Weekly Learning Missions
+
+- **Database Migration (`sql/postgresql/09_migrations/010_create_weekly_learning_missions.sql`)**: Creates 9 normalized tables (`learning_categories`, `learning_technologies`, `user_learning_preferences`, `user_learning_technologies`, `mission_templates`, `weekly_learning_plans`, `mission_assignments`, `mission_submissions`, `user_skill_evidence`) and seeds 14 categories, 13 launch technologies, and 24 curated mission templates. Apply only after explicit production review.
+- **Sandbox Execution Engine**: Untrusted learner code (`python`, `javascript`, `java`) and SQL (`postgresql`, `mysql`) are never executed inside FastAPI or production Neon. Configure `SANDBOX_PROVIDER=remote_http` with `SANDBOX_API_URL` and `SANDBOX_API_KEY` (see `.env.example`) once an isolated external runner is provisioned; by default `SANDBOX_PROVIDER=none` safely reports sandbox execution as unavailable.
+- **Unsupported / Upcoming Coverage**: Categories without launch technologies are marked as upcoming tracks, and skill gaps without curated mission templates report unavailable learning coverage rather than fabricated pathways.

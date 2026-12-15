@@ -69,3 +69,39 @@
     transform: none !important;
   }
 }
+
+/* Scoped Weekly Missions Learning Platform styles */
+.wm-hero-surface {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(239, 246, 255, 0.9) 100%);
+  border: 1px solid rgba(191, 219, 254, 0.9);
+  border-radius: 1rem;
+  box-shadow: 0 10px 28px -16px rgba(37, 99, 235, 0.2);
+}
+
+.wm-project-surface {
+  background: linear-gradient(135deg, rgba(248, 250, 252, 0.98) 0%, rgba(236, 254, 255, 0.92) 100%);
+  border: 1px solid rgba(165, 243, 252, 0.95);
+  border-radius: 1rem;
+  box-shadow: 0 10px 28px -16px rgba(8, 145, 178, 0.18);
+}
+
+.wm-progress-track {
+  height: 0.5rem;
+  width: 100%;
+  border-radius: 9999px;
+  background: rgba(226, 232, 240, 0.9);
+  overflow: hidden;
+}
+
+.wm-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #2563eb 0%, #0891b2 100%);
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wm-progress-fill {
+    transition: none !important;
+  }
+}

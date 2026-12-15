@@ -11,6 +11,7 @@ import WeeklyMissionsPage from './pages/WeeklyMissionsPage';
 import CareerProgressPage from './pages/CareerProgressPage';
 import WeeklyCareerReportPage from './pages/WeeklyCareerReportPage';
 import { careerIntelligenceApi } from './services/careerIntelligenceApi';
+import { weeklyMissionsApi } from './services/weeklyMissionsApi';
 
 const mockUseAuth = vi.fn();
 const mockUseOptionalAuth = vi.fn();
@@ -161,12 +162,48 @@ describe('Phase 2 Career Intelligence Frontend Foundation', () => {
   });
 
   it('renders empty states for missions, progress history, and weekly reports', async () => {
-    vi.spyOn(careerIntelligenceApi, 'getMissions').mockResolvedValue({
+    vi.spyOn(weeklyMissionsApi, 'getPlan').mockResolvedValue({
+      plan_id: 'p1',
       week_start: '2026-12-14',
       week_end: '2026-12-20',
-      items: [],
-      completed_count: 0,
-      total_count: 0,
+      daily_minutes: 30,
+      learning_mode: 'blended',
+      joined_midweek: false,
+      weekly_objectives: [],
+      estimated_total_minutes: 0,
+      assignments: [],
+    });
+    vi.spyOn(weeklyMissionsApi, 'getSummary').mockResolvedValue({
+      week_start: '2026-12-14',
+      week_end: '2026-12-20',
+      has_active_plan: true,
+      learning_mode: 'blended',
+      daily_minutes: 30,
+      total_assigned: 0,
+      verified_count: 0,
+      self_completed_count: 0,
+      submitted_pending_count: 0,
+      skipped_count: 0,
+      remaining_count: 0,
+      verified_pass_rate_pct: 0,
+      total_skill_evidence_count: 0,
+    });
+    vi.spyOn(weeklyMissionsApi, 'getPreferences').mockResolvedValue({
+      learning_mode: 'blended',
+      daily_minutes: 30,
+      difficulty_preference: 'adaptive',
+      selected_technologies: [],
+      updated_at: null,
+    });
+    vi.spyOn(weeklyMissionsApi, 'getTaxonomy').mockResolvedValue({
+      categories: [],
+      technologies: [],
+    });
+    vi.spyOn(weeklyMissionsApi, 'getSkillEvidence').mockResolvedValue({
+      demonstrated_skills: [],
+      recent_evidence: [],
+      total_verified_evidence: 0,
+      total_self_reported_evidence: 0,
     });
     vi.spyOn(careerIntelligenceApi, 'getProgress').mockResolvedValue({
       days: 90,
@@ -187,7 +224,9 @@ describe('Phase 2 Career Intelligence Frontend Foundation', () => {
         <WeeklyMissionsPage />
       </MemoryRouter>
     );
-    await waitFor(() => expect(screen.getByText('No weekly missions available')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText("No missions in this week's plan")).toBeInTheDocument()
+    );
     u1();
 
     const { unmount: u2 } = render(
@@ -232,30 +271,77 @@ describe('Phase 2 Career Intelligence Frontend Foundation', () => {
     expect(card.style.transform).toBe('');
   });
 
-  it('dismisses an active mission and displays weekly report details', async () => {
-    vi.spyOn(careerIntelligenceApi, 'getMissions').mockResolvedValue({
+  it('skips an active mission and displays weekly report details', async () => {
+    vi.spyOn(weeklyMissionsApi, 'getPlan').mockResolvedValue({
+      plan_id: 'p1',
       week_start: '2026-12-14',
       week_end: '2026-12-20',
-      items: [
+      daily_minutes: 30,
+      learning_mode: 'blended',
+      joined_midweek: false,
+      weekly_objectives: ['Complete Python quiz'],
+      estimated_total_minutes: 15,
+      assignments: [
         {
-          mission_id: 'm1',
-          week_start: '2026-12-14',
-          mission_code: 'upload_resume',
-          title: 'Upload and process a resume',
-          description: 'Upload a PDF or DOCX resume.',
-          target_value: 1,
-          current_value: 0,
-          progress_percentage: 0,
-          status: 'active',
+          assignment_id: 'a1',
+          plan_id: 'p1',
+          template_id: 't1',
+          slug: 'dsa-complexity-quiz',
+          title: 'Algorithmic Complexity Quiz',
+          description: 'Big-O quiz.',
+          category_slug: 'programming-dsa',
+          technology_slug: 'python',
+          technology_name: 'Python',
+          mission_type: 'quiz',
+          difficulty: 'beginner',
+          estimated_minutes: 15,
+          evaluation_mode: 'deterministic_quiz',
+          scheduled_date: '2026-12-15',
+          day_index: 2,
+          is_weekly_project: false,
+          source_reason: 'role_gap',
+          status: 'assigned',
+          attempts_count: 0,
           completed_at: null,
+          learning_objectives: ['Analyze O(1) vs O(n)'],
         },
       ],
-      completed_count: 0,
-      total_count: 1,
     });
-    vi.spyOn(careerIntelligenceApi, 'dismissMission').mockResolvedValue({
-      mission_id: 'm1',
-      status: 'dismissed',
+    vi.spyOn(weeklyMissionsApi, 'getSummary').mockResolvedValue({
+      week_start: '2026-12-14',
+      week_end: '2026-12-20',
+      has_active_plan: true,
+      learning_mode: 'blended',
+      daily_minutes: 30,
+      total_assigned: 1,
+      verified_count: 0,
+      self_completed_count: 0,
+      submitted_pending_count: 0,
+      skipped_count: 0,
+      remaining_count: 1,
+      verified_pass_rate_pct: 0,
+      total_skill_evidence_count: 0,
+    });
+    vi.spyOn(weeklyMissionsApi, 'getPreferences').mockResolvedValue({
+      learning_mode: 'blended',
+      daily_minutes: 30,
+      difficulty_preference: 'adaptive',
+      selected_technologies: [],
+      updated_at: null,
+    });
+    vi.spyOn(weeklyMissionsApi, 'getTaxonomy').mockResolvedValue({
+      categories: [],
+      technologies: [],
+    });
+    vi.spyOn(weeklyMissionsApi, 'getSkillEvidence').mockResolvedValue({
+      demonstrated_skills: [],
+      recent_evidence: [],
+      total_verified_evidence: 0,
+      total_self_reported_evidence: 0,
+    });
+    vi.spyOn(weeklyMissionsApi, 'skipAssignment').mockResolvedValue({
+      assignment_id: 'a1',
+      status: 'skipped',
     });
 
     const { unmount } = render(
@@ -263,9 +349,11 @@ describe('Phase 2 Career Intelligence Frontend Foundation', () => {
         <WeeklyMissionsPage />
       </MemoryRouter>
     );
-    await waitFor(() => expect(screen.getByText('Upload and process a resume')).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(screen.getByText('Dismissed')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getAllByText('Algorithmic Complexity Quiz').length).toBeGreaterThan(0)
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.getAllByText('Skipped').length).toBeGreaterThan(0));
     unmount();
 
     vi.spyOn(careerIntelligenceApi, 'listReports').mockResolvedValue({

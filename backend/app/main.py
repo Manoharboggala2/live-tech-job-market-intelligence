@@ -28,6 +28,7 @@ from app.api.resumes import router as resumes_router
 from app.api.saved_jobs import router as saved_jobs_router
 from app.api.skill_match import router as skill_match_router
 from app.api.users import router as users_router
+from app.api.weekly_missions import router as weekly_missions_router
 from app.core.cache import analytics_cache
 from app.core.config import get_settings
 from app.core.database import DatabaseUnavailableError, db_manager
@@ -148,6 +149,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(users_router)
+    app.include_router(weekly_missions_router)
     app.include_router(resumes_router)
     app.include_router(saved_jobs_router)
     app.include_router(skill_match_router)

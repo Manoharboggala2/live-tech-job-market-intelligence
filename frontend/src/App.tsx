@@ -40,6 +40,9 @@ const CareerReadinessPage = lazy(
 const WeeklyMissionsPage = lazy(
   () => import('./features/career-intelligence/pages/WeeklyMissionsPage')
 );
+const MissionWorkspacePage = lazy(
+  () => import('./features/career-intelligence/pages/MissionWorkspacePage')
+);
 const SkillDemandRadarPage = lazy(
   () => import('./features/career-intelligence/pages/SkillDemandRadarPage')
 );
@@ -97,6 +100,14 @@ export default function App() {
                   element={
                     <Suspense fallback={<LoadingState message="Loading Weekly Missions..." />}>
                       <WeeklyMissionsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/career-intelligence/missions/:assignmentId"
+                  element={
+                    <Suspense fallback={<LoadingState message="Loading Mission Workspace..." />}>
+                      <MissionWorkspacePage />
                     </Suspense>
                   }
                 />

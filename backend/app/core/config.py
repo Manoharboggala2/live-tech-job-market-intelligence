@@ -56,6 +56,16 @@ class Settings(BaseSettings):
     resume_max_pages: int = Field(default=25, ge=1, le=100)
     resume_max_text_chars: int = Field(default=200_000, ge=1000, le=1_000_000)
 
+    # Weekly Missions planning & sandbox execution configuration (Phase 2 & 4)
+    weekly_missions_hybrid_personalized_ratio: float = Field(default=0.60, ge=0.0, le=1.0)
+    sandbox_provider: Literal["none", "remote_http", "mock"] = Field(default="none")
+    sandbox_api_url: str = Field(default="")
+    sandbox_api_key: SecretStr | None = Field(default=None)
+    sandbox_timeout_seconds: float = Field(default=5.0, ge=1.0, le=30.0)
+    sandbox_max_output_bytes: int = Field(default=16_384, ge=1024, le=131_072)
+    execution_rate_limit_max_attempts: int = Field(default=10, ge=1, le=100)
+    execution_rate_limit_window_seconds: int = Field(default=60, ge=10, le=3600)
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: SecretStr | None) -> SecretStr | None:
