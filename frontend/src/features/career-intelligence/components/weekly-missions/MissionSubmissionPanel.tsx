@@ -51,6 +51,22 @@ export default function MissionSubmissionPanel({
   const [codeInput, setCodeInput] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
+  const isSqlMission =
+    assignment.mission_type === 'sql' || Boolean(assignment.sql_dialect);
+  const isExecutionAvailable = Boolean(
+    capabilities &&
+      capabilities.provider_configured &&
+      (isSqlMission
+        ? capabilities.supported_sql_dialects.length > 0
+        : capabilities.supported_languages.length > 0)
+  );
+  const unavailableReason = !capabilities
+    ? 'Sandbox Execution Provider Status Unavailable: unable to verify an isolated execution worker right now. Submissions cannot be executed or marked as passed.'
+    : (isSqlMission
+        ? capabilities.sql_unavailable_reason
+        : capabilities.code_unavailable_reason) ||
+      'Sandbox Execution Provider Unavailable: no isolated execution worker is configured in this environment. Submissions cannot be executed or marked as passed.';
+
   const isLocked =
     assignment.status === 'verified' ||
     assignment.status === 'self_completed' ||
@@ -335,14 +351,10 @@ export default function MissionSubmissionPanel({
 
           {assignment.evaluation_mode === 'deferred_sandbox' && (
             <div className="space-y-3">
-              {!capabilities || !capabilities.provider_configured ? (
+              {!isExecutionAvailable ? (
                 <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
                   <Clock size={15} className="shrink-0 mt-0.5" />
-                  <span>
-                    {capabilities
-                      ? 'Sandbox Execution Provider Unavailable: no isolated execution worker is configured in this environment. Submissions cannot be executed or marked as passed.'
-                      : 'Sandbox Execution Provider Status Unavailable: unable to verify an isolated execution worker right now. Submissions cannot be executed or marked as passed.'}
-                  </span>
+                  <span>{unavailableReason}</span>
                 </div>
               ) : (
                 <div className="flex items-start justify-between gap-2 text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-xl p-3">
@@ -424,8 +436,7 @@ export default function MissionSubmissionPanel({
               disabled={
                 submitting ||
                 polling ||
-                (assignment.evaluation_mode === 'deferred_sandbox' &&
-                  (!capabilities || !capabilities.provider_configured))
+                (assignment.evaluation_mode === 'deferred_sandbox' && !isExecutionAvailable)
               }
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
             >

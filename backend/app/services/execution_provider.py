@@ -111,6 +111,7 @@ class UnconfiguredExecutionProvider:
 
     provider_name = "none"
     is_configured = False
+    unavailable_reason = "No isolated execution provider is configured (SANDBOX_PROVIDER=none)."
 
     async def submit_code(self, req: CodeExecutionRequest) -> ExecutionJobHandle:
         raise SandboxProviderUnavailableError(
@@ -159,6 +160,14 @@ class RemoteSandboxHttpProvider:
     @property
     def is_configured(self) -> bool:
         return bool(self._base_url and self._api_key)
+
+    @property
+    def unavailable_reason(self) -> str | None:
+        if not self._base_url:
+            return "Remote gVisor worker URL (SANDBOX_API_URL) is not configured."
+        if not self._api_key:
+            return "Remote gVisor worker key (SANDBOX_API_KEY) is not configured."
+        return None
 
     async def submit_code(self, req: CodeExecutionRequest) -> ExecutionJobHandle:
         if not self.is_configured:
@@ -675,6 +684,16 @@ class SandboxApiProvider:
     def is_configured(self) -> bool:
         return bool(self._api_key and self._base_url and self._quota_guard.is_enabled)
 
+    @property
+    def unavailable_reason(self) -> str | None:
+        if not self._api_key:
+            return "SandboxAPI is selected, but SANDBOXAPI_API_KEY is missing."
+        if not self._base_url:
+            return "SandboxAPI is selected, but SANDBOXAPI_API_URL is missing."
+        if not self._quota_guard.is_enabled:
+            return "SandboxAPI execution is administratively disabled (SANDBOXAPI_ENABLED=false or quota limit is 0)."
+        return None
+
     async def submit_code(self, req: CodeExecutionRequest) -> ExecutionJobHandle:
         if not self.is_configured:
             raise SandboxProviderUnavailableError("SandboxAPI API key or URL is not configured.")
@@ -815,7 +834,31 @@ class RoutedExecutionProvider:
             return self._code_provider.provider_name
         if self.supports_sql:
             return self._sql_provider.provider_name
-        return "none"
+        if self._code_provider.provider_name != "none":
+            return self._code_provider.provider_name
+        return self._sql_provider.provider_name
+
+    @property
+    def code_unavailable_reason(self) -> str | None:
+        if self.supports_code:
+            return None
+        return getattr(
+            self._code_provider,
+            "unavailable_reason",
+            "Code execution provider is unavailable.",
+        )
+
+    @property
+    def sql_unavailable_reason(self) -> str | None:
+        if self.supports_sql:
+            return None
+        if self._sql_provider.provider_name == "none" and self._code_provider.provider_name == "sandboxapi":
+            return "PostgreSQL/MySQL execution requires an isolated gVisor SQL worker (SANDBOX_API_URL)."
+        return getattr(
+            self._sql_provider,
+            "unavailable_reason",
+            "SQL execution provider is unavailable.",
+        )
 
     def _track(self, job_id: str, provider: ExecutionProvider) -> None:
         self._job_routes[job_id] = provider

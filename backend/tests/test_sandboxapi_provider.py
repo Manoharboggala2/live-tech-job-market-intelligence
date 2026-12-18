@@ -454,3 +454,45 @@ def test_per_request_service_instances_share_cached_provider_and_sqlite_persists
             await restarted_guard.reserve_one()
 
     asyncio.run(_run())
+
+
+def test_execution_capabilities_diagnostics_for_none_missing_key_and_disabled() -> None:
+    repo = _InMemoryWeeklyMissionsRepo()
+
+    none_caps = WeeklyMissionsService(repository=repo, settings=Settings(sandbox_provider="none")).get_execution_capabilities()
+    assert none_caps.provider_configured is False
+    assert none_caps.provider_name == "none"
+    assert "SANDBOX_PROVIDER=none" in (none_caps.code_unavailable_reason or "")
+
+    missing_key_caps = WeeklyMissionsService(
+        repository=repo,
+        settings=Settings(sandbox_provider="sandboxapi"),
+    ).get_execution_capabilities()
+    assert missing_key_caps.provider_configured is False
+    assert missing_key_caps.provider_name == "sandboxapi"
+    assert "SANDBOXAPI_API_KEY" in (missing_key_caps.code_unavailable_reason or "")
+
+    disabled_caps = WeeklyMissionsService(
+        repository=repo,
+        settings=Settings(
+            sandbox_provider="sandboxapi",
+            sandboxapi_api_key=SecretStr("k"),
+            sandboxapi_enabled=False,
+        ),
+    ).get_execution_capabilities()
+    assert disabled_caps.provider_configured is False
+    assert disabled_caps.provider_name == "sandboxapi"
+    assert "SANDBOXAPI_ENABLED=false" in (disabled_caps.code_unavailable_reason or "")
+
+    code_only_caps = WeeklyMissionsService(
+        repository=repo,
+        settings=Settings(
+            sandbox_provider="sandboxapi",
+            sandboxapi_api_key=SecretStr("k"),
+            sandboxapi_enabled=True,
+        ),
+    ).get_execution_capabilities()
+    assert code_only_caps.provider_configured is True
+    assert code_only_caps.provider_name == "sandboxapi"
+    assert code_only_caps.code_unavailable_reason is None
+    assert "gVisor" in (code_only_caps.sql_unavailable_reason or "")

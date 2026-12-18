@@ -300,6 +300,8 @@ class ExecutionCapabilitiesResponse(BaseModel):
     supported_sql_dialects: list[str]
     timeout_seconds: float
     max_output_bytes: int
+    code_unavailable_reason: str | None = None
+    sql_unavailable_reason: str | None = None
 
 
 class PathwayStepItem(BaseModel):

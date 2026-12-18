@@ -114,6 +114,17 @@ class WeeklyMissionsService:
         supports_sql = bool(
             getattr(self._execution_provider, "supports_sql", self._execution_provider.is_configured)
         )
+        default_reason = getattr(self._execution_provider, "unavailable_reason", None)
+        code_reason = (
+            None
+            if supports_code
+            else getattr(self._execution_provider, "code_unavailable_reason", default_reason)
+        )
+        sql_reason = (
+            None
+            if supports_sql
+            else getattr(self._execution_provider, "sql_unavailable_reason", default_reason)
+        )
         return ExecutionCapabilitiesResponse(
             provider_configured=self._execution_provider.is_configured,
             provider_name=self._execution_provider.provider_name,
@@ -121,6 +132,8 @@ class WeeklyMissionsService:
             supported_sql_dialects=["postgresql", "mysql"] if supports_sql else [],
             timeout_seconds=self._settings.sandbox_timeout_seconds,
             max_output_bytes=self._settings.sandbox_max_output_bytes,
+            code_unavailable_reason=code_reason,
+            sql_unavailable_reason=sql_reason,
         )
 
     async def get_taxonomy(self, category_slug: str | None = None) -> TaxonomyResponse:

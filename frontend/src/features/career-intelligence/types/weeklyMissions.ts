@@ -259,6 +259,8 @@ export interface ExecutionCapabilitiesResponse {
   supported_sql_dialects: string[];
   timeout_seconds: number;
   max_output_bytes: number;
+  code_unavailable_reason?: string | null;
+  sql_unavailable_reason?: string | null;
 }
 
 export interface PathwayStepItem {
