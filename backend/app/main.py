@@ -51,7 +51,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         settings.redacted_database_url,
         settings.analytics_cache_ttl_seconds,
     )
-    await db_manager.open()
+    try:
+        await asyncio.wait_for(db_manager.open(), timeout=5.0)
+    except Exception as exc:
+        logger.warning(
+            "Database pool startup did not complete before port bind (%s); continuing in degraded mode.",
+            type(exc).__name__,
+        )
     try:
         yield
     finally:

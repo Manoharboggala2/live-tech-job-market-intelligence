@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,7 +21,12 @@ class Settings(BaseSettings):
     app_name: str = "Live Tech Job Market & Skill-Gap Intelligence API"
     app_env: str = Field(default="development")
     api_host: str = Field(default="0.0.0.0")
-    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_port: int = Field(
+        default=8000,
+        ge=1,
+        le=65535,
+        validation_alias=AliasChoices("API_PORT", "PORT"),
+    )
     cors_origins: str = Field(default="http://localhost:5173")
 
     # Stored as SecretStr so credentials never leak in repr(), logs, or tracebacks

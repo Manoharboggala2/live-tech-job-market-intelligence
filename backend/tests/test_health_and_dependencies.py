@@ -126,3 +126,26 @@ def test_base_repository_fetch_helpers() -> None:
         assert await repo.execute("SELECT 1") == 1
 
     asyncio.run(_exercise())
+
+
+def test_settings_uses_render_port_env_var_when_api_port_unset(monkeypatch) -> None:
+    from app.core.config import Settings
+
+    monkeypatch.delenv("API_PORT", raising=False)
+    monkeypatch.setenv("PORT", "10000")
+    s = Settings(_env_file=None)
+    assert s.api_host == "0.0.0.0"
+    assert s.api_port == 10000
+
+
+def test_healthz_starts_even_if_db_open_raises_and_sandbox_is_none(monkeypatch) -> None:
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module.db_manager, "open", AsyncMock(side_effect=RuntimeError("db down")))
+    monkeypatch.setattr(main_module.db_manager, "close", AsyncMock(return_value=None))
+
+    app = create_app()
+    with TestClient(app) as client:
+        resp = client.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
