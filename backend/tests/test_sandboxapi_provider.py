@@ -496,3 +496,45 @@ def test_execution_capabilities_diagnostics_for_none_missing_key_and_disabled() 
     assert code_only_caps.provider_name == "sandboxapi"
     assert code_only_caps.code_unavailable_reason is None
     assert "gVisor" in (code_only_caps.sql_unavailable_reason or "")
+
+
+def test_production_mandates_postgres_quota_guard_and_fails_closed_without_db(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import execution_provider as ep_mod
+    from app.services.quota_guard import PostgresGlobalQuotaGuard
+
+    class _DummyDb:
+        def __init__(self, configured: bool) -> None:
+            self.is_configured = configured
+
+    # When db_manager.is_configured is False in production, SandboxApiProvider MUST fail closed
+    # and MUST NOT silently fall back to SQLite/in-memory quota tracking.
+    monkeypatch.setattr(ep_mod, "db_manager", _DummyDb(configured=False))
+    prod_no_db = build_execution_provider(
+        Settings(
+            app_env="production",
+            sandbox_provider="sandboxapi",
+            sandboxapi_api_key=SecretStr("k"),
+            sandboxapi_enabled=True,
+        )
+    )
+    assert isinstance(prod_no_db, RoutedExecutionProvider)
+    assert isinstance(prod_no_db._code_provider, SandboxApiProvider)
+    assert isinstance(prod_no_db._code_provider._quota_guard, PostgresGlobalQuotaGuard)
+    assert prod_no_db.is_configured is False
+
+    # When db_manager.is_configured is True in production, PostgresGlobalQuotaGuard is enabled.
+    monkeypatch.setattr(ep_mod, "db_manager", _DummyDb(configured=True))
+    prod_with_db = build_execution_provider(
+        Settings(
+            app_env="production",
+            sandbox_provider="sandboxapi",
+            sandboxapi_api_key=SecretStr("k"),
+            sandboxapi_enabled=True,
+        )
+    )
+    assert isinstance(prod_with_db, RoutedExecutionProvider)
+    assert isinstance(prod_with_db._code_provider, SandboxApiProvider)
+    assert isinstance(prod_with_db._code_provider._quota_guard, PostgresGlobalQuotaGuard)
+    assert prod_with_db.is_configured is True

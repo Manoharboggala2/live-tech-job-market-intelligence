@@ -16,7 +16,13 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import Settings
-from app.services.quota_guard import GlobalQuotaGuard, QuotaExceededOrUnavailableError
+from app.core.database import db_manager
+from app.services.quota_guard import (
+    GlobalQuotaGuard,
+    PostgresGlobalQuotaGuard,
+    QuotaExceededOrUnavailableError,
+    QuotaGuardProtocol,
+)
 
 ExecutionLanguage = Literal["python", "javascript", "java"]
 SqlDialect = Literal["postgresql", "mysql"]
@@ -668,7 +674,7 @@ class SandboxApiProvider:
         max_source_bytes: int = 50_000,
         max_output_bytes: int = 16_384,
         max_cached_results: int = 1024,
-        quota_guard: GlobalQuotaGuard | None = None,
+        quota_guard: QuotaGuardProtocol | None = None,
     ) -> None:
         self._base_url = base_url.strip()
         self._api_key = api_key.strip()
@@ -707,8 +713,13 @@ class SandboxApiProvider:
             if existing_id and existing_id in self._results:
                 return ExecutionJobHandle(job_id=existing_id, provider=self.provider_name, status="queued")
 
+        reservation_id = (
+            f"{req.submission_ref}:{req.idempotency_key}"
+            if req.idempotency_key
+            else str(uuid.uuid4())
+        )
         try:
-            day_key, month_key = await self._quota_guard.reserve_one()
+            reservation = await self._quota_guard.reserve_one(reservation_id)
         except QuotaExceededOrUnavailableError as exc:
             raise SandboxProviderUnavailableError(str(exc)) from exc
 
@@ -733,36 +744,66 @@ class SandboxApiProvider:
                     json=payload,
                     headers={"Authorization": f"Bearer {self._api_key}"},
                 )
+        except httpx.ConnectError as exc:
+            await self._quota_guard.release_one(
+                reservation.reservation_id, error_detail="ConnectError"
+            )
+            raise SandboxProviderUnavailableError("Unable to reach SandboxAPI execution provider.") from exc
         except httpx.HTTPError as exc:
-            await self._quota_guard.release_one(day_key, month_key)
+            await self._quota_guard.mark_uncertain(
+                reservation.reservation_id, error_detail=type(exc).__name__
+            )
             raise SandboxProviderUnavailableError("Unable to reach SandboxAPI execution provider.") from exc
 
         if resp.status_code in {401, 403}:
-            await self._quota_guard.release_one(day_key, month_key)
+            await self._quota_guard.release_one(
+                reservation.reservation_id,
+                http_status=resp.status_code,
+                error_detail="Authentication failed",
+            )
             raise SandboxProviderUnavailableError(
                 f"SandboxAPI authentication failed ({resp.status_code})."
             )
         if resp.status_code == 429:
-            await self._quota_guard.trip_circuit_breaker(cooldown_seconds=300.0)
+            await self._quota_guard.mark_consumed(reservation.reservation_id, http_status=429)
+            await self._quota_guard.trip_circuit_breaker(cooldown_seconds=300.0, reason="HTTP 429")
             raise SandboxProviderUnavailableError(
                 "SandboxAPI rate limit or allowance exceeded (429). Retry shortly."
             )
         if resp.status_code >= 500:
+            await self._quota_guard.mark_uncertain(
+                reservation.reservation_id,
+                http_status=resp.status_code,
+                error_detail=f"HTTP {resp.status_code}",
+            )
             raise SandboxProviderUnavailableError(
                 f"SandboxAPI returned server error ({resp.status_code})."
             )
         if resp.status_code >= 400:
+            await self._quota_guard.mark_consumed(
+                reservation.reservation_id, http_status=resp.status_code
+            )
             raise ValueError(f"SandboxAPI rejected request ({resp.status_code}).")
 
         try:
             raw = resp.json()
             parsed = SandboxApiExecuteResponse.model_validate(raw)
         except (ValueError, ValidationError) as exc:
+            await self._quota_guard.mark_uncertain(
+                reservation.reservation_id,
+                http_status=resp.status_code,
+                error_detail="Malformed response payload",
+            )
             raise SandboxProviderUnavailableError(
                 "SandboxAPI returned malformed or invalid response payload."
             ) from exc
 
         job_id = str(parsed.id or uuid.uuid4())
+        await self._quota_guard.mark_consumed(
+            reservation.reservation_id,
+            provider_job_id=job_id,
+            http_status=resp.status_code,
+        )
         result = _parse_sandboxapi_output(
             job_id=job_id,
             provider_name=self.provider_name,
@@ -928,15 +969,26 @@ def build_execution_provider(settings: Settings) -> ExecutionProvider:
             if settings.sandboxapi_api_key is not None
             else ""
         )
-        try:
-            quota_guard = GlobalQuotaGuard(
+        is_prod = settings.app_env.strip().lower() == "production"
+        quota_guard: QuotaGuardProtocol
+        if is_prod:
+            quota_guard = PostgresGlobalQuotaGuard(
+                db=db_manager,
+                provider_name="sandboxapi",
                 enabled=settings.sandboxapi_enabled,
                 daily_limit=settings.sandboxapi_daily_limit,
                 monthly_limit=settings.sandboxapi_monthly_limit,
-                usage_db_path=settings.sandboxapi_usage_db_path,
             )
-        except QuotaExceededOrUnavailableError:
-            quota_guard = GlobalQuotaGuard(enabled=False, daily_limit=0, monthly_limit=0)
+        else:
+            try:
+                quota_guard = GlobalQuotaGuard(
+                    enabled=settings.sandboxapi_enabled,
+                    daily_limit=settings.sandboxapi_daily_limit,
+                    monthly_limit=settings.sandboxapi_monthly_limit,
+                    usage_db_path=settings.sandboxapi_usage_db_path,
+                )
+            except QuotaExceededOrUnavailableError:
+                quota_guard = GlobalQuotaGuard(enabled=False, daily_limit=0, monthly_limit=0)
         code_provider: ExecutionProvider = SandboxApiProvider(
             base_url=settings.sandboxapi_api_url,
             api_key=sandboxapi_key,
