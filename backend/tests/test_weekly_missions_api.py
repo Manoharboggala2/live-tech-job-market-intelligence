@@ -592,6 +592,124 @@ class _InMemoryWeeklyMissionsRepo:
 
         return dict(sub_row), assign["attempts_count"], evidence_recorded
 
+    def _get_lock(self) -> asyncio.Lock:
+        lock = getattr(self, "_repo_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._repo_lock = lock
+        return lock
+
+    async def reserve_deferred_submission(
+        self,
+        *,
+        user_id: str | uuid.UUID,
+        assignment_id: str | uuid.UUID,
+        submission_type: str,
+        payload: dict,
+        feedback: dict,
+        execution_provider: str,
+        idempotency_key: str | None = None,
+    ):
+        async with self._get_lock():
+            uid = str(user_id)
+            aid = uuid.UUID(str(assignment_id))
+            assign = self.assignments.get(aid)
+            if assign is None or assign["user_id"] != uid:
+                raise LookupError("Assignment not found.")
+
+            if idempotency_key:
+                for s in self.submissions.values():
+                    if (
+                        s["user_id"] == uid
+                        and s["assignment_id"] == aid
+                        and s.get("idempotency_key") == idempotency_key
+                    ):
+                        return dict(s), assign["attempts_count"], True
+
+            if assign["status"] == "skipped":
+                raise ValueError("Skipped assignments cannot accept submissions.")
+            if assign["status"] in {"verified", "self_completed"}:
+                raise ValueError(
+                    f"Assignment is already '{assign['status']}' and does not accept further attempts."
+                )
+
+            if any(
+                s["assignment_id"] == aid
+                and s["user_id"] == uid
+                and s.get("execution_status") in {"queued", "running"}
+                for s in self.submissions.values()
+            ):
+                raise ValueError("An execution is already in progress for this assignment.")
+
+            existing_attempts = [
+                s["attempt_number"] for s in self.submissions.values() if s["assignment_id"] == aid
+            ]
+            next_attempt = max(existing_attempts, default=0) + 1
+            sid = uuid.uuid4()
+            now = datetime.now(timezone.utc)
+            sub_row = {
+                "submission_id": sid,
+                "assignment_id": aid,
+                "user_id": uid,
+                "attempt_number": next_attempt,
+                "submission_type": submission_type,
+                "payload": payload,
+                "evaluation_status": "pending",
+                "execution_status": "queued",
+                "execution_job_id": None,
+                "execution_provider": execution_provider,
+                "idempotency_key": idempotency_key,
+                "score": None,
+                "feedback": feedback,
+                "evaluated_at": None,
+                "created_at": now,
+            }
+            self.submissions[sid] = sub_row
+            assign["attempts_count"] += 1
+            assign["status"] = "submitted"
+            return dict(sub_row), assign["attempts_count"], False
+
+    async def attach_deferred_submission_job(
+        self,
+        *,
+        user_id: str | uuid.UUID,
+        submission_id: str | uuid.UUID,
+        execution_job_id: str,
+        execution_status: str,
+        execution_provider: str,
+    ):
+        async with self._get_lock():
+            sid = uuid.UUID(str(submission_id))
+            sub = self.submissions[sid]
+            sub["execution_job_id"] = execution_job_id
+            sub["execution_status"] = execution_status
+            sub["execution_provider"] = execution_provider
+            return dict(sub)
+
+    async def mark_deferred_submission_dispatch_failed(
+        self,
+        *,
+        user_id: str | uuid.UUID,
+        assignment_id: str | uuid.UUID,
+        submission_id: str | uuid.UUID,
+        error_summary: str,
+    ) -> None:
+        async with self._get_lock():
+            sid = uuid.UUID(str(submission_id))
+            aid = uuid.UUID(str(assignment_id))
+            sub = self.submissions[sid]
+            sub["evaluation_status"] = "error"
+            sub["execution_status"] = "infrastructure_error"
+            sub["feedback"] = {
+                "mode": "deferred_sandbox",
+                "execution_status": "infrastructure_error",
+                "summary": error_summary,
+            }
+            sub["evaluated_at"] = datetime.now(timezone.utc)
+            assign = self.assignments[aid]
+            if assign["status"] == "submitted":
+                assign["status"] = "in_progress"
+
     async def list_submissions_for_assignment(self, user_id: str | uuid.UUID, assignment_id: str | uuid.UUID):
         uid = str(user_id)
         aid = uuid.UUID(str(assignment_id))
@@ -990,7 +1108,10 @@ def test_preferences_taxonomy_and_catalogue_security() -> None:
     assert "correct" not in extracted[0].model_dump()
 
 
-def test_plan_submissions_retry_deferred_202_evidence_and_isolation() -> None:
+def test_plan_submissions_retry_deferred_202_evidence_and_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.services.weekly_missions as wm_svc
+
+    monkeypatch.setattr(wm_svc, "_today_utc", lambda: date(2026, 12, 14))
     client, _repo = _build_test_client()
     user_a_headers = _register_and_headers(client, "usera@example.com")
     user_b_headers = _register_and_headers(client, "userb@example.com")

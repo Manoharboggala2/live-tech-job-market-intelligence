@@ -741,6 +741,207 @@ class WeeklyMissionsRepository(BaseRepository):
 
         return dict(sub_row), new_attempts, evidence_recorded
 
+    async def reserve_deferred_submission(
+        self,
+        *,
+        user_id: str | UUID,
+        assignment_id: str | UUID,
+        submission_type: str,
+        payload: dict[str, Any],
+        feedback: dict[str, Any],
+        execution_provider: str,
+        idempotency_key: str | None = None,
+    ) -> tuple[dict[str, Any], int, bool]:
+        """Atomically reserve a deferred submission row before dispatching to the sandbox worker."""
+        uid = str(user_id)
+        aid = str(assignment_id)
+
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
+                await self._execute_timed(
+                    cur,
+                    """
+                    SELECT assignment_id, status, attempts_count
+                    FROM public.mission_assignments
+                    WHERE assignment_id = %s AND user_id = %s
+                    FOR UPDATE
+                    """,
+                    (aid, uid),
+                )
+                locked = await cur.fetchone()
+                if locked is None:
+                    raise LookupError("Assignment not found.")
+
+                if idempotency_key:
+                    await self._execute_timed(
+                        cur,
+                        """
+                        SELECT submission_id, assignment_id, attempt_number, submission_type,
+                               payload, evaluation_status, execution_status, execution_job_id,
+                               execution_provider, score, feedback, evaluated_at, created_at
+                        FROM public.mission_submissions
+                        WHERE user_id = %s AND assignment_id = %s AND idempotency_key = %s
+                        """,
+                        (uid, aid, idempotency_key),
+                    )
+                    existing_idem = await cur.fetchone()
+                    if existing_idem is not None:
+                        return dict(existing_idem), int(locked["attempts_count"]), True
+
+                if locked["status"] == "skipped":
+                    raise ValueError("Skipped assignments cannot accept submissions.")
+                if locked["status"] in {"verified", "self_completed"}:
+                    raise ValueError(
+                        f"Assignment is already '{locked['status']}' and does not accept further attempts."
+                    )
+
+                await self._execute_timed(
+                    cur,
+                    """
+                    SELECT 1
+                    FROM public.mission_submissions
+                    WHERE assignment_id = %s
+                      AND user_id = %s
+                      AND execution_status IN ('queued', 'running')
+                    LIMIT 1
+                    """,
+                    (aid, uid),
+                )
+                if await cur.fetchone() is not None:
+                    raise ValueError("An execution is already in progress for this assignment.")
+
+                await self._execute_timed(
+                    cur,
+                    """
+                    SELECT COALESCE(MAX(attempt_number), 0)::int AS max_attempt
+                    FROM public.mission_submissions
+                    WHERE assignment_id = %s
+                    """,
+                    (aid,),
+                )
+                max_row = await cur.fetchone()
+                next_attempt = int((max_row or {}).get("max_attempt") or 0) + 1
+
+                await self._execute_timed(
+                    cur,
+                    """
+                    INSERT INTO public.mission_submissions (
+                        assignment_id, user_id, attempt_number, submission_type,
+                        payload, evaluation_status, execution_status, execution_job_id,
+                        execution_provider, idempotency_key, score, feedback, evaluated_at
+                    )
+                    VALUES (
+                        %s, %s, %s, %s,
+                        %s::jsonb, 'pending', 'queued', NULL,
+                        %s, %s, NULL, %s::jsonb, NULL
+                    )
+                    RETURNING submission_id, assignment_id, attempt_number, submission_type,
+                              payload, evaluation_status, execution_status, execution_job_id,
+                              execution_provider, score, feedback, evaluated_at, created_at
+                    """,
+                    (
+                        aid,
+                        uid,
+                        next_attempt,
+                        submission_type,
+                        json.dumps(payload),
+                        execution_provider,
+                        idempotency_key,
+                        json.dumps(feedback),
+                    ),
+                )
+                sub_row = await cur.fetchone()
+                assert sub_row is not None
+
+                new_attempts = int(locked["attempts_count"]) + 1
+                await self._execute_timed(
+                    cur,
+                    """
+                    UPDATE public.mission_assignments
+                    SET status = 'submitted',
+                        attempts_count = %s,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE assignment_id = %s AND user_id = %s
+                    """,
+                    (new_attempts, aid, uid),
+                )
+
+        return dict(sub_row), new_attempts, False
+
+    async def attach_deferred_submission_job(
+        self,
+        *,
+        user_id: str | UUID,
+        submission_id: str | UUID,
+        execution_job_id: str,
+        execution_status: str,
+        execution_provider: str,
+    ) -> dict[str, Any]:
+        """Attach the worker job_id to a previously reserved deferred submission."""
+        uid = str(user_id)
+        sid = str(submission_id)
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
+                await self._execute_timed(
+                    cur,
+                    """
+                    UPDATE public.mission_submissions
+                    SET execution_job_id = %s,
+                        execution_status = %s,
+                        execution_provider = %s
+                    WHERE submission_id = %s AND user_id = %s
+                    RETURNING submission_id, assignment_id, attempt_number, submission_type,
+                              payload, evaluation_status, execution_status, execution_job_id,
+                              execution_provider, score, feedback, evaluated_at, created_at
+                    """,
+                    (execution_job_id, execution_status, execution_provider, sid, uid),
+                )
+                row = await cur.fetchone()
+                assert row is not None
+        return dict(row)
+
+    async def mark_deferred_submission_dispatch_failed(
+        self,
+        *,
+        user_id: str | UUID,
+        assignment_id: str | UUID,
+        submission_id: str | UUID,
+        error_summary: str,
+    ) -> None:
+        """Mark a reserved deferred submission as infrastructure_error and restore assignment retry state."""
+        uid = str(user_id)
+        aid = str(assignment_id)
+        sid = str(submission_id)
+        feedback = {
+            "mode": "deferred_sandbox",
+            "execution_status": "infrastructure_error",
+            "summary": error_summary,
+        }
+        async with self._conn.transaction():
+            async with self._conn.cursor(row_factory=dict_row) as cur:
+                await self._execute_timed(
+                    cur,
+                    """
+                    UPDATE public.mission_submissions
+                    SET evaluation_status = 'error',
+                        execution_status = 'infrastructure_error',
+                        feedback = %s::jsonb,
+                        evaluated_at = CURRENT_TIMESTAMP
+                    WHERE submission_id = %s AND user_id = %s
+                    """,
+                    (json.dumps(feedback), sid, uid),
+                )
+                await self._execute_timed(
+                    cur,
+                    """
+                    UPDATE public.mission_assignments
+                    SET status = CASE WHEN status = 'submitted' THEN 'in_progress' ELSE status END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE assignment_id = %s AND user_id = %s
+                    """,
+                    (aid, uid),
+                )
+
     async def list_submissions_for_assignment(
         self, user_id: str | UUID, assignment_id: str | UUID
     ) -> list[dict[str, Any]]:

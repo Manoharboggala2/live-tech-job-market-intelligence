@@ -403,16 +403,6 @@ class WeeklyMissionsService:
         exec_provider: str | None = None
 
         if assignment["evaluation_mode"] == "deferred_sandbox":
-            allowed = execution_rate_limiter.check_and_record(
-                f"exec:{user_id}",
-                max_attempts=self._settings.execution_rate_limit_max_attempts,
-                window_seconds=self._settings.execution_rate_limit_window_seconds,
-            )
-            if not allowed:
-                raise ExecutionRateLimitError(
-                    "Too many sandbox execution requests. Please wait a moment and try again."
-                )
-
             if not self._execution_provider.is_configured:
                 raise SandboxProviderUnavailableError(
                     "Isolated sandbox execution provider is not configured in this environment."
@@ -423,22 +413,17 @@ class WeeklyMissionsService:
                 max_output_bytes=self._settings.sandbox_max_output_bytes,
                 network_enabled=False,
             )
-            if config.get("dialect"):
+            is_sql = bool(config.get("dialect"))
+            safe_sql = ""
+            requested_lang = "python"
+            dialect = ""
+            if is_sql:
                 dialect = str(config["dialect"])
                 raw_sql = str(body.payload.get("sql") or body.payload.get("code") or "")
                 try:
                     safe_sql = validate_learner_sql(raw_sql, dialect=dialect)
                 except UnsafeSqlQueryError as exc:
                     raise InvalidWeeklyMissionInputError(str(exc)) from exc
-                handle = await self._execution_provider.submit_sql(
-                    SqlExecutionRequest(
-                        submission_ref=f"{assignment_id}:{user_id}",
-                        dialect=dialect,  # type: ignore[arg-type]
-                        dataset=str(config.get("dataset", "default")),
-                        query=safe_sql,
-                        limits=limits,
-                    )
-                )
             else:
                 requested_lang = str(
                     body.payload.get("language") or config.get("language") or "python"
@@ -451,20 +436,130 @@ class WeeklyMissionsService:
                     raise InvalidWeeklyMissionInputError(
                         f"Unsupported programming language '{requested_lang}' for this mission."
                     )
-                source_code = str(body.payload.get("code") or "")
-                handle = await self._execution_provider.submit_code(
-                    CodeExecutionRequest(
-                        submission_ref=f"{assignment_id}:{user_id}",
-                        language=requested_lang,  # type: ignore[arg-type]
-                        source_code=source_code,
-                        test_cases=list(config.get("hidden_tests") or []),
-                        limits=limits,
+
+            # If no idempotency_key is provided, enforce rate limit before reserving a row.
+            # When idempotency_key is provided, reserve first so duplicate retries are never rate-limited.
+            if not body.idempotency_key:
+                allowed = execution_rate_limiter.check_and_record(
+                    f"exec:{user_id}",
+                    max_attempts=self._settings.execution_rate_limit_max_attempts,
+                    window_seconds=self._settings.execution_rate_limit_window_seconds,
+                )
+                if not allowed:
+                    raise ExecutionRateLimitError(
+                        "Too many sandbox execution requests. Please wait a moment and try again."
+                    )
+
+            # Reserve idempotency key atomically BEFORE dispatching to worker
+            try:
+                reserved_row, attempts_count, is_duplicate = (
+                    await self._repo.reserve_deferred_submission(
+                        user_id=user_id,
+                        assignment_id=assignment_id,
+                        submission_type=body.submission_type,
+                        payload=body.payload,
+                        feedback=outcome.feedback,
+                        execution_provider=self._execution_provider.provider_name,
+                        idempotency_key=body.idempotency_key,
                     )
                 )
+            except LookupError as exc:
+                raise WeeklyMissionNotFoundError(str(exc)) from exc
+            except ValueError as exc:
+                raise InvalidWeeklyMissionStateError(str(exc)) from exc
 
-            exec_status = handle.status
-            exec_job_id = handle.job_id
-            exec_provider = handle.provider
+            if is_duplicate:
+                return SubmissionCreateResponse(
+                    submission=SubmissionItem(**reserved_row),
+                    assignment_status=assignment["status"],
+                    attempts_count=attempts_count,
+                    evidence_recorded=False,
+                    evidence_level=None,
+                )
+
+            if body.idempotency_key:
+                allowed = execution_rate_limiter.check_and_record(
+                    f"exec:{user_id}",
+                    max_attempts=self._settings.execution_rate_limit_max_attempts,
+                    window_seconds=self._settings.execution_rate_limit_window_seconds,
+                )
+                if not allowed:
+                    await self._repo.mark_deferred_submission_dispatch_failed(
+                        user_id=user_id,
+                        assignment_id=assignment_id,
+                        submission_id=reserved_row["submission_id"],
+                        error_summary="Rate limit exceeded before sandbox dispatch.",
+                    )
+                    raise ExecutionRateLimitError(
+                        "Too many sandbox execution requests. Please wait a moment and try again."
+                    )
+
+            worker_idem_key = body.idempotency_key or str(reserved_row["submission_id"])
+            try:
+                if is_sql:
+                    handle = await self._execution_provider.submit_sql(
+                        SqlExecutionRequest(
+                            submission_ref=f"{assignment_id}:{user_id}",
+                            dialect=dialect,  # type: ignore[arg-type]
+                            dataset=str(config.get("dataset", "default")),
+                            query=safe_sql,
+                            limits=limits,
+                            idempotency_key=worker_idem_key,
+                        )
+                    )
+                else:
+                    source_code = str(body.payload.get("code") or "")
+                    handle = await self._execution_provider.submit_code(
+                        CodeExecutionRequest(
+                            submission_ref=f"{assignment_id}:{user_id}",
+                            language=requested_lang,  # type: ignore[arg-type]
+                            source_code=source_code,
+                            test_cases=list(config.get("hidden_tests") or []),
+                            limits=limits,
+                            idempotency_key=worker_idem_key,
+                        )
+                    )
+            except SandboxProviderUnavailableError as exc:
+                await self._repo.mark_deferred_submission_dispatch_failed(
+                    user_id=user_id,
+                    assignment_id=assignment_id,
+                    submission_id=reserved_row["submission_id"],
+                    error_summary=str(exc),
+                )
+                raise
+            except ValueError as exc:
+                await self._repo.mark_deferred_submission_dispatch_failed(
+                    user_id=user_id,
+                    assignment_id=assignment_id,
+                    submission_id=reserved_row["submission_id"],
+                    error_summary=str(exc),
+                )
+                raise InvalidWeeklyMissionInputError(str(exc)) from exc
+            except Exception as exc:
+                await self._repo.mark_deferred_submission_dispatch_failed(
+                    user_id=user_id,
+                    assignment_id=assignment_id,
+                    submission_id=reserved_row["submission_id"],
+                    error_summary="Unexpected error dispatching sandbox execution.",
+                )
+                raise SandboxProviderUnavailableError(
+                    "Unable to dispatch isolated sandbox execution."
+                ) from exc
+
+            sub_row = await self._repo.attach_deferred_submission_job(
+                user_id=user_id,
+                submission_id=reserved_row["submission_id"],
+                execution_job_id=handle.job_id,
+                execution_status=handle.status,
+                execution_provider=handle.provider,
+            )
+            return SubmissionCreateResponse(
+                submission=SubmissionItem(**sub_row),
+                assignment_status="submitted",
+                attempts_count=attempts_count,
+                evidence_recorded=False,
+                evidence_level=None,
+            )
 
         try:
             sub_row, attempts_count, evidence_recorded = (

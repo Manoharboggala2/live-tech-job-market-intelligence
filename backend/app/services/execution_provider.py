@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
@@ -44,6 +48,7 @@ class CodeExecutionRequest:
     source_code: str
     test_cases: list[dict[str, Any]]
     limits: ResourceLimits = field(default_factory=ResourceLimits)
+    idempotency_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +58,7 @@ class SqlExecutionRequest:
     dataset: str
     query: str
     limits: ResourceLimits = field(default_factory=ResourceLimits)
+    idempotency_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,11 +134,23 @@ class RemoteSandboxHttpProvider:
         *,
         base_url: str,
         api_key: str,
+        hmac_secret: str = "",
         timeout_seconds: float = 5.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
+        self._hmac_secret = hmac_secret
         self._timeout = timeout_seconds
+
+    def _build_headers(self, body: bytes = b"") -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        if self._hmac_secret:
+            ts = str(int(time.time()))
+            msg = f"{ts}.".encode("utf-8") + body
+            sig = hmac.new(self._hmac_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+            headers["X-Sandbox-Timestamp"] = ts
+            headers["X-Sandbox-Signature"] = sig
+        return headers
 
     @property
     def is_configured(self) -> bool:
@@ -156,6 +174,8 @@ class RemoteSandboxHttpProvider:
                 "network_enabled": False,
             },
         }
+        if req.idempotency_key:
+            payload["idempotency_key"] = req.idempotency_key
         return await self._post_job(payload)
 
     async def submit_sql(self, req: SqlExecutionRequest) -> ExecutionJobHandle:
@@ -173,21 +193,34 @@ class RemoteSandboxHttpProvider:
                 "network_enabled": False,
             },
         }
+        if req.idempotency_key:
+            payload["idempotency_key"] = req.idempotency_key
         return await self._post_job(payload)
 
     async def _post_job(self, payload: dict[str, Any]) -> ExecutionJobHandle:
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        headers = self._build_headers(body_bytes)
+        headers["Content-Type"] = "application/json"
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 resp = await client.post(
                     f"{self._base_url}/v1/jobs",
-                    json=payload,
-                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    content=body_bytes,
+                    headers=headers,
                 )
         except httpx.HTTPError as exc:
             raise SandboxProviderUnavailableError(
                 "Unable to reach external sandbox execution provider."
             ) from exc
 
+        if resp.status_code in {401, 403}:
+            raise SandboxProviderUnavailableError(
+                f"External sandbox authentication failed ({resp.status_code})."
+            )
+        if resp.status_code == 429:
+            raise SandboxProviderUnavailableError(
+                "External sandbox queue is temporarily saturated (429). Retry shortly."
+            )
         if resp.status_code >= 500:
             raise SandboxProviderUnavailableError(
                 f"External sandbox provider returned status {resp.status_code}."
@@ -209,7 +242,7 @@ class RemoteSandboxHttpProvider:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 resp = await client.get(
                     f"{self._base_url}/v1/jobs/{job_id}",
-                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    headers=self._build_headers(b""),
                 )
         except httpx.HTTPError:
             return ExecutionResult(
@@ -219,7 +252,14 @@ class RemoteSandboxHttpProvider:
                 error_detail="Sandbox provider unreachable during status poll.",
             )
 
-        if resp.status_code >= 500:
+        if resp.status_code == 404:
+            return ExecutionResult(
+                job_id=job_id,
+                provider=self.provider_name,
+                status="infrastructure_error",
+                error_detail="Sandbox job state not found or expired on worker. Safe to retry.",
+            )
+        if resp.status_code >= 400:
             return ExecutionResult(
                 job_id=job_id,
                 provider=self.provider_name,
@@ -386,9 +426,15 @@ def build_execution_provider(settings: Settings) -> ExecutionProvider:
             if settings.sandbox_api_key is not None
             else ""
         )
+        hmac_secret = (
+            settings.sandbox_hmac_secret.get_secret_value().strip()
+            if settings.sandbox_hmac_secret is not None
+            else ""
+        )
         return RemoteSandboxHttpProvider(
             base_url=settings.sandbox_api_url,
             api_key=api_key,
+            hmac_secret=hmac_secret,
             timeout_seconds=settings.sandbox_timeout_seconds,
         )
     return UnconfiguredExecutionProvider()

@@ -1,0 +1,3 @@
+FROM python:3.11.11-alpine3.20
+USER 65534:65534
+WORKDIR /work

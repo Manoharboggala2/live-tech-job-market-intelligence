@@ -205,7 +205,11 @@ def test_evaluators_protect_hidden_tests_and_handle_infra_errors_without_penalty
     assert "SecretCorp" not in str(sql_mismatch.feedback)
 
 
-def test_code_and_sql_async_polling_lifecycle_idempotency_and_isolation() -> None:
+def test_code_and_sql_async_polling_lifecycle_idempotency_and_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date
+    import app.services.weekly_missions as wm_svc
+
+    monkeypatch.setattr(wm_svc, "_today_utc", lambda: date(2026, 12, 14))
     client, _repo = _client_with_provider(sandbox_provider="mock")
     headers_a = _register(client, "execa@example.com")
     headers_b = _register(client, "execb@example.com")
@@ -308,7 +312,11 @@ def test_code_and_sql_async_polling_lifecycle_idempotency_and_isolation() -> Non
     assert sql_poll.json()["submission"]["execution_status"] == "passed"
 
 
-def test_unconfigured_provider_returns_503_and_rate_limit_returns_429() -> None:
+def test_unconfigured_provider_returns_503_and_rate_limit_returns_429(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date
+    import app.services.weekly_missions as wm_svc
+
+    monkeypatch.setattr(wm_svc, "_today_utc", lambda: date(2026, 12, 14))
     client, _repo = _client_with_provider(sandbox_provider="none")
     headers = _register(client, "unconf@example.com")
     caps = client.get("/api/users/me/weekly-missions/execution/capabilities", headers=headers)
@@ -340,3 +348,277 @@ def test_unconfigured_provider_returns_503_and_rate_limit_returns_429() -> None:
         json={"submission_type": "code", "payload": {"code": "compile_error"}},
     )
     assert second.status_code == 429
+
+
+def test_concurrent_idempotent_submissions_dispatch_worker_once_and_recover_from_dispatch_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from datetime import date
+    import uuid
+    import app.services.weekly_missions as wm_svc
+    from app.models.weekly_missions import CreateSubmissionRequest
+    from app.services.execution_provider import (
+        ExecutionJobHandle,
+        SandboxProviderUnavailableError,
+    )
+    from app.services.weekly_missions import WeeklyMissionsService
+    from tests.test_weekly_missions_api import _InMemoryWeeklyMissionsRepo
+
+    monkeypatch.setattr(wm_svc, "_today_utc", lambda: date(2026, 12, 14))
+    repo = _InMemoryWeeklyMissionsRepo()
+
+    class _CountingProvider:
+        provider_name = "remote_http"
+        is_configured = True
+
+        def __init__(self) -> None:
+            self.dispatch_calls: list[str | None] = []
+            self.fail_next = False
+
+        async def submit_code(self, req):
+            if self.fail_next:
+                raise SandboxProviderUnavailableError("Worker temporarily unreachable.")
+            self.dispatch_calls.append(req.idempotency_key)
+            return ExecutionJobHandle(
+                job_id=f"job-{len(self.dispatch_calls)}",
+                provider="remote_http",
+                status="queued",
+            )
+
+        async def submit_sql(self, req):
+            if self.fail_next:
+                raise SandboxProviderUnavailableError("Worker temporarily unreachable.")
+            self.dispatch_calls.append(req.idempotency_key)
+            return ExecutionJobHandle(
+                job_id=f"job-{len(self.dispatch_calls)}",
+                provider="remote_http",
+                status="queued",
+            )
+
+        async def poll_job(self, job_id: str):  # pragma: no cover
+            raise NotImplementedError
+
+    async def _run() -> None:
+        provider = _CountingProvider()
+        settings = Settings(
+            sandbox_provider="remote_http",
+            sandbox_api_url="http://127.0.0.1:8090",
+            execution_rate_limit_max_attempts=50,
+        )
+        svc = WeeklyMissionsService(repository=repo, settings=settings, execution_provider=provider)
+        uid = uuid.uuid4()
+        plan = await svc.generate_weekly_plan(uid)
+        code_assign = next(a for a in plan.assignments if a.slug == "dsa-py-two-sum")
+
+        body = CreateSubmissionRequest(
+            submission_type="code",
+            payload={"code": "def two_sum(nums, target): return [0, 1]", "language": "python"},
+            idempotency_key="concurrent-idem-1",
+        )
+        results = await asyncio.gather(
+            *[svc.create_submission(uid, code_assign.assignment_id, body) for _ in range(10)]
+        )
+
+        assert len(provider.dispatch_calls) == 1
+        assert provider.dispatch_calls[0] == "concurrent-idem-1"
+        sub_ids = {r.submission.submission_id for r in results}
+        assert len(sub_ids) == 1
+        assert all(r.submission.execution_job_id == "job-1" for r in results)
+        assert repo.assignments[code_assign.assignment_id]["attempts_count"] == 1
+        assert repo.evidence == []
+
+        uid2 = uuid.uuid4()
+        plan2 = await svc.generate_weekly_plan(uid2)
+        code_assign2 = next(a for a in plan2.assignments if a.slug == "dsa-py-two-sum")
+        provider.fail_next = True
+        with pytest.raises(SandboxProviderUnavailableError):
+            await svc.create_submission(
+                uid2,
+                code_assign2.assignment_id,
+                CreateSubmissionRequest(
+                    submission_type="code",
+                    payload={"code": "def two_sum(nums, target): return [0, 1]", "language": "python"},
+                    idempotency_key="fail-key-1",
+                ),
+            )
+
+        assert repo.assignments[code_assign2.assignment_id]["status"] == "in_progress"
+        assert repo.evidence == []
+        provider.fail_next = False
+        retry_res = await svc.create_submission(
+            uid2,
+            code_assign2.assignment_id,
+            CreateSubmissionRequest(
+                submission_type="code",
+                payload={"code": "def two_sum(nums, target): return [0, 1]", "language": "python"},
+                idempotency_key="retry-key-2",
+            ),
+        )
+        assert retry_res.submission.execution_job_id == "job-2"
+        assert len(provider.dispatch_calls) == 2
+
+    asyncio.run(_run())
+
+
+def test_remote_http_provider_signs_hmac_and_maps_404_poll_to_infrastructure_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import hashlib
+    import hmac
+    import httpx
+    from pydantic import SecretStr
+    from app.services.execution_provider import CodeExecutionRequest, build_execution_provider
+
+    captured: list[tuple[str, dict[str, str], bytes]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict) -> None:
+            self.status_code = status_code
+            self._body = body
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, content: bytes = b"", headers: dict | None = None, **kwargs):
+            captured.append((url, dict(headers or {}), content))
+            return _FakeResp(202, {"job_id": "job-hmac-1", "status": "queued"})
+
+        async def get(self, url: str, headers: dict | None = None, **kwargs):
+            captured.append((url, dict(headers or {}), b""))
+            return _FakeResp(404, {"detail": "Sandbox job not found."})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    settings = Settings(
+        sandbox_provider="remote_http",
+        sandbox_api_url="https://worker.example.invalid",
+        sandbox_api_key=SecretStr("api-secret"),
+        sandbox_hmac_secret=SecretStr("hmac-secret"),
+    )
+    provider = build_execution_provider(settings)
+
+    async def _run() -> None:
+        handle = await provider.submit_code(
+            CodeExecutionRequest(
+                submission_ref="a1:u1",
+                language="python",
+                source_code="def f(): return 1",
+                test_cases=[],
+                idempotency_key="hmac-idem-1",
+            )
+        )
+        assert handle.job_id == "job-hmac-1"
+        post_url, post_headers, post_body = captured[0]
+        assert post_url == "https://worker.example.invalid/v1/jobs"
+        assert post_headers["Authorization"] == "Bearer api-secret"
+        ts = post_headers["X-Sandbox-Timestamp"]
+        expected = hmac.new(b"hmac-secret", f"{ts}.".encode("utf-8") + post_body, hashlib.sha256).hexdigest()
+        assert post_headers["X-Sandbox-Signature"] == expected
+        assert b'"idempotency_key":"hmac-idem-1"' in post_body
+
+        poll_res = await provider.poll_job("job-hmac-1")
+        assert poll_res.status == "infrastructure_error"
+        assert "not found" in (poll_res.error_detail or "").lower()
+
+    asyncio.run(_run())
+
+
+def test_remote_http_provider_error_mapping_for_401_422_429_503_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import httpx
+    from pydantic import SecretStr
+    from app.services.execution_provider import (
+        CodeExecutionRequest,
+        SandboxProviderUnavailableError,
+        build_execution_provider,
+    )
+
+    next_behavior: list[object] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, body: dict) -> None:
+            self.status_code = status_code
+            self._body = body
+
+        def json(self) -> dict:
+            return self._body
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, content: bytes = b"", headers: dict | None = None, **kwargs):
+            item = next_behavior.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        async def get(self, url: str, headers: dict | None = None, **kwargs):
+            item = next_behavior.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+
+    settings = Settings(
+        sandbox_provider="remote_http",
+        sandbox_api_url="https://worker.example.invalid",
+        sandbox_api_key=SecretStr("api-secret"),
+    )
+    provider = build_execution_provider(settings)
+    req = CodeExecutionRequest(
+        submission_ref="a1:u1",
+        language="python",
+        source_code="def f(): return 1",
+        test_cases=[],
+    )
+
+    async def _run() -> None:
+        for code in (401, 429, 503):
+            next_behavior.append(_FakeResp(code, {"detail": "err"}))
+            try:
+                await provider.submit_code(req)
+                raise AssertionError(f"Expected SandboxProviderUnavailableError for {code}")
+            except SandboxProviderUnavailableError:
+                pass
+
+        next_behavior.append(httpx.ReadTimeout("timed out"))
+        try:
+            await provider.submit_code(req)
+            raise AssertionError("Expected SandboxProviderUnavailableError for ReadTimeout")
+        except SandboxProviderUnavailableError:
+            pass
+
+        next_behavior.append(_FakeResp(422, {"detail": "bad payload"}))
+        try:
+            await provider.submit_code(req)
+            raise AssertionError("Expected ValueError for 422")
+        except ValueError:
+            pass
+
+        next_behavior.append(httpx.ConnectError("unreachable"))
+        poll_err = await provider.poll_job("job-1")
+        assert poll_err.status == "infrastructure_error"
+
+    asyncio.run(_run())

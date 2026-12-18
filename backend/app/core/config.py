@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     sandbox_provider: Literal["none", "remote_http", "mock"] = Field(default="none")
     sandbox_api_url: str = Field(default="")
     sandbox_api_key: SecretStr | None = Field(default=None)
+    sandbox_hmac_secret: SecretStr | None = Field(default=None)
     sandbox_timeout_seconds: float = Field(default=5.0, ge=1.0, le=30.0)
     sandbox_max_output_bytes: int = Field(default=16_384, ge=1024, le=131_072)
     execution_rate_limit_max_attempts: int = Field(default=10, ge=1, le=100)

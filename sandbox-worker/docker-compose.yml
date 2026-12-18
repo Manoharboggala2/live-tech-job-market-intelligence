@@ -1,0 +1,16 @@
+services:
+  sandbox-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8090:8090"
+    env_file:
+      - .env
+    environment:
+      - SANDBOX_RUNTIME=runsc
+    # Control-plane container needs access to Docker socket on Linux host with gVisor (runsc)
+    # Learner execution containers NEVER mount Docker socket and ALWAYS run with --runtime=runsc --network=none.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped

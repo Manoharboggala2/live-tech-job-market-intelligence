@@ -1,0 +1,3 @@
+FROM node:20.18.1-alpine3.20
+USER 65534:65534
+WORKDIR /work

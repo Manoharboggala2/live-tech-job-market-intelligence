@@ -335,11 +335,13 @@ export default function MissionSubmissionPanel({
 
           {assignment.evaluation_mode === 'deferred_sandbox' && (
             <div className="space-y-3">
-              {capabilities && !capabilities.provider_configured ? (
+              {!capabilities || !capabilities.provider_configured ? (
                 <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
                   <Clock size={15} className="shrink-0 mt-0.5" />
                   <span>
-                    Sandbox Execution Provider Unavailable: no isolated execution worker is configured in this environment. Submissions cannot be executed or marked as passed.
+                    {capabilities
+                      ? 'Sandbox Execution Provider Unavailable: no isolated execution worker is configured in this environment. Submissions cannot be executed or marked as passed.'
+                      : 'Sandbox Execution Provider Status Unavailable: unable to verify an isolated execution worker right now. Submissions cannot be executed or marked as passed.'}
                   </span>
                 </div>
               ) : (
@@ -423,7 +425,7 @@ export default function MissionSubmissionPanel({
                 submitting ||
                 polling ||
                 (assignment.evaluation_mode === 'deferred_sandbox' &&
-                  Boolean(capabilities && !capabilities.provider_configured))
+                  (!capabilities || !capabilities.provider_configured))
               }
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
             >
