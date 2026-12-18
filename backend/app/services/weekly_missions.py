@@ -55,7 +55,7 @@ from app.services.execution_provider import (
     ResourceLimits,
     SandboxProviderUnavailableError,
     SqlExecutionRequest,
-    build_execution_provider,
+    get_cached_execution_provider,
 )
 from app.services.mission_evaluators import (
     InvalidEvaluationConfigError,
@@ -105,14 +105,20 @@ class WeeklyMissionsService:
     ) -> None:
         self._repo = repository
         self._settings = settings or get_settings()
-        self._execution_provider = execution_provider or build_execution_provider(self._settings)
+        self._execution_provider = execution_provider or get_cached_execution_provider(self._settings)
 
     def get_execution_capabilities(self) -> ExecutionCapabilitiesResponse:
+        supports_code = bool(
+            getattr(self._execution_provider, "supports_code", self._execution_provider.is_configured)
+        )
+        supports_sql = bool(
+            getattr(self._execution_provider, "supports_sql", self._execution_provider.is_configured)
+        )
         return ExecutionCapabilitiesResponse(
             provider_configured=self._execution_provider.is_configured,
             provider_name=self._execution_provider.provider_name,
-            supported_languages=["python", "javascript", "java"],
-            supported_sql_dialects=["postgresql", "mysql"],
+            supported_languages=["python", "javascript", "java"] if supports_code else [],
+            supported_sql_dialects=["postgresql", "mysql"] if supports_sql else [],
             timeout_seconds=self._settings.sandbox_timeout_seconds,
             max_output_bytes=self._settings.sandbox_max_output_bytes,
         )
@@ -414,6 +420,20 @@ class WeeklyMissionsService:
                 network_enabled=False,
             )
             is_sql = bool(config.get("dialect"))
+            supports_code = bool(
+                getattr(self._execution_provider, "supports_code", self._execution_provider.is_configured)
+            )
+            supports_sql = bool(
+                getattr(self._execution_provider, "supports_sql", self._execution_provider.is_configured)
+            )
+            if is_sql and not supports_sql:
+                raise SandboxProviderUnavailableError(
+                    "Isolated SQL execution provider is not configured in this environment."
+                )
+            if not is_sql and not supports_code:
+                raise SandboxProviderUnavailableError(
+                    "Isolated code execution provider is not configured in this environment."
+                )
             safe_sql = ""
             requested_lang = "python"
             dialect = ""

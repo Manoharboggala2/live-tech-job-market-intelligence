@@ -936,6 +936,7 @@ class WeeklyMissionsRepository(BaseRepository):
                     """
                     UPDATE public.mission_assignments
                     SET status = CASE WHEN status = 'submitted' THEN 'in_progress' ELSE status END,
+                        attempts_count = GREATEST(attempts_count - 1, 0),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE assignment_id = %s AND user_id = %s
                     """,

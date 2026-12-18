@@ -709,6 +709,7 @@ class _InMemoryWeeklyMissionsRepo:
             assign = self.assignments[aid]
             if assign["status"] == "submitted":
                 assign["status"] = "in_progress"
+            assign["attempts_count"] = max(int(assign.get("attempts_count", 0)) - 1, 0)
 
     async def list_submissions_for_assignment(self, user_id: str | uuid.UUID, assignment_id: str | uuid.UUID):
         uid = str(user_id)
