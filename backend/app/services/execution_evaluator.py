@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.execution_provider import ExecutionResult
-from app.services.mission_evaluators import EvaluationOutcome
+from app.services.mission_evaluators import EvaluationOutcome, has_valid_code_test_cases
 
 
 def evaluate_code_execution(
@@ -103,12 +103,39 @@ def evaluate_code_execution(
             is_evaluated_now=True,
         )
 
+    if not has_valid_code_test_cases(config):
+        return EvaluationOutcome(
+            evaluation_status="failed",
+            assignment_status="in_progress",
+            score=0.0,
+            feedback={
+                "mode": "deferred_sandbox",
+                "execution_status": "failed",
+                "passed_cases": 0,
+                "total_cases": 0,
+                "case_results": [],
+                "summary": "No valid test cases are configured; this submission cannot pass.",
+            },
+            evidence_level=None,
+            is_evaluated_now=True,
+        )
+
+    expected_total = len(config["hidden_tests"])
     outcomes = result.case_outcomes
-    total = len(outcomes)
-    passed_count = sum(1 for c in outcomes if c.passed)
+    unique_outcomes = {
+        case.case_index: case
+        for case in outcomes
+        if 1 <= case.case_index <= expected_total
+    }
+    complete_outcomes = set(unique_outcomes) == set(range(1, expected_total + 1))
+    passed_count = sum(1 for case in unique_outcomes.values() if case.passed)
     pass_score = float(config.get("pass_score", 100))
-    score = round((passed_count / total) * 100.0, 2) if total > 0 else (100.0 if result.status == "passed" else 0.0)
-    passed = result.status == "passed" and score >= pass_score
+    score = round((passed_count / expected_total) * 100.0, 2)
+    passed = (
+        result.status == "passed"
+        and complete_outcomes
+        and score >= pass_score
+    )
 
     # Strictly omit hidden inputs or expected outputs
     sanitized_cases = [
@@ -128,13 +155,13 @@ def evaluate_code_execution(
             "mode": "deferred_sandbox",
             "execution_status": "passed" if passed else "failed",
             "passed_cases": passed_count,
-            "total_cases": total,
+            "total_cases": expected_total,
             "stdout_truncated": result.stdout_truncated,
             "case_results": sanitized_cases,
             "summary": (
-                f"Passed all {total} test cases."
+                f"Passed all {expected_total} test cases."
                 if passed
-                else f"Passed {passed_count} of {total} test cases (requires {pass_score:.0f}%)."
+                else f"Passed {passed_count} of {expected_total} test cases (requires {pass_score:.0f}%)."
             ),
         },
         evidence_level=("project_verified" if is_weekly_project else "automated_verified") if passed else None,

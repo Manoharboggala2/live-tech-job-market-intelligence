@@ -11,6 +11,7 @@ from app.api.auth import get_auth_service
 from app.api.weekly_missions import get_weekly_missions_service
 from app.core.config import Settings
 from app.main import create_app
+from app.models.weekly_missions import CreateSubmissionRequest
 from app.services.auth import AuthService
 from app.services.execution_evaluator import evaluate_code_execution, evaluate_sql_execution
 from app.services.execution_provider import (
@@ -24,7 +25,11 @@ from app.services.execution_provider import (
     UnconfiguredExecutionProvider,
 )
 from app.services.sql_safety import UnsafeSqlQueryError, validate_learner_sql
-from app.services.weekly_missions import WeeklyMissionsService, execution_rate_limiter
+from app.services.weekly_missions import (
+    InvalidWeeklyMissionInputError,
+    WeeklyMissionsService,
+    execution_rate_limiter,
+)
 from tests.test_auth_api import _InMemoryAuthRepo
 from tests.test_weekly_missions_api import _InMemoryWeeklyMissionsRepo
 
@@ -160,7 +165,10 @@ async def test_execution_provider_isolation_defaults_and_unconfigured_guard() ->
 def test_evaluators_protect_hidden_tests_and_handle_infra_errors_without_penalty() -> None:
     cfg = {
         "pass_score": 100,
-        "hidden_tests": [{"id": "h1", "input": [1, 2], "expected": 3}],
+        "hidden_tests": [
+            {"id": "h1", "input": [1, 2], "expected": 3},
+            {"id": "h2", "input": [2, 3], "expected": 5},
+        ],
     }
     infra = evaluate_code_execution(
         result=ExecutionResult(
@@ -203,6 +211,119 @@ def test_evaluators_protect_hidden_tests_and_handle_infra_errors_without_penalty
     )
     assert sql_mismatch.evaluation_status == "failed"
     assert "SecretCorp" not in str(sql_mismatch.feedback)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"language": "javascript"},
+        {"language": "javascript", "hidden_tests": []},
+        {"language": "javascript", "hidden_tests": [{"input": {"s": "a"}}]},
+    ],
+)
+def test_code_evaluator_rejects_missing_or_invalid_test_cases(config: dict) -> None:
+    outcome = evaluate_code_execution(
+        result=ExecutionResult(job_id="j-empty", provider="mock", status="passed"),
+        config=config,
+    )
+
+    assert outcome.evaluation_status == "failed"
+    assert outcome.assignment_status == "in_progress"
+    assert outcome.score == 0.0
+    assert outcome.evidence_level is None
+    assert outcome.feedback["passed_cases"] == 0
+    assert outcome.feedback["total_cases"] == 0
+
+
+def test_code_evaluator_handles_runtime_errors_and_requires_all_expected_cases() -> None:
+    cases = [
+        {"input": {"s": "anagram", "t": "nagaram"}, "expected": True},
+        {"input": {"s": "rat", "t": "car"}, "expected": False},
+        {"input": {"s": "", "t": ""}, "expected": True},
+        {"input": {"s": "a", "t": "a"}, "expected": True},
+        {"input": {"s": "a", "t": "b"}, "expected": False},
+    ]
+    config = {"language": "javascript", "hidden_tests": cases, "pass_score": 100}
+
+    runtime_error = evaluate_code_execution(
+        result=ExecutionResult(
+            job_id="j-runtime",
+            provider="mock",
+            status="failed",
+            runtime_error="TypeError: isAnagram is not a function",
+        ),
+        config=config,
+    )
+    assert runtime_error.evaluation_status == "failed"
+    assert runtime_error.score == 0.0
+    assert runtime_error.evidence_level is None
+    assert runtime_error.feedback["error_category"] == "runtime_error"
+
+    incomplete = evaluate_code_execution(
+        result=ExecutionResult(
+            job_id="j-incomplete",
+            provider="mock",
+            status="passed",
+            case_outcomes=[
+                ExecutionCaseOutcome(case_index=1, passed=True, category="passed"),
+            ],
+        ),
+        config=config,
+    )
+    assert incomplete.evaluation_status == "failed"
+    assert incomplete.score == 20.0
+    assert incomplete.feedback["total_cases"] == 5
+    assert incomplete.evidence_level is None
+
+    successful = evaluate_code_execution(
+        result=ExecutionResult(
+            job_id="j-success",
+            provider="mock",
+            status="passed",
+            case_outcomes=[
+                ExecutionCaseOutcome(case_index=index, passed=True, category="passed")
+                for index in range(1, 6)
+            ],
+        ),
+        config=config,
+    )
+    assert successful.evaluation_status == "passed"
+    assert successful.assignment_status == "verified"
+    assert successful.score == 100.0
+    assert successful.feedback["passed_cases"] == 5
+    assert successful.feedback["total_cases"] == 5
+    assert successful.evidence_level == "automated_verified"
+
+
+@pytest.mark.anyio
+async def test_code_submission_without_valid_tests_is_rejected_before_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import date
+    import app.services.weekly_missions as wm_svc
+
+    monkeypatch.setattr(wm_svc, "_today_utc", lambda: date(2026, 12, 14))
+    repo = _InMemoryWeeklyMissionsRepo()
+    provider = MockExecutionProvider()
+    settings = Settings(sandbox_provider="mock")
+    service = WeeklyMissionsService(repo, settings, execution_provider=provider)
+    user_id = uuid.uuid4()
+    plan = await service.generate_weekly_plan(user_id)
+    assignment = next(a for a in plan.assignments if a.slug == "dsa-py-two-sum")
+    repo.assignments[assignment.assignment_id]["evaluation_config"]["hidden_tests"] = []
+
+    with pytest.raises(InvalidWeeklyMissionInputError, match="requires non-empty 'hidden_tests'"):
+        await service.create_submission(
+            user_id,
+            assignment.assignment_id,
+            CreateSubmissionRequest(
+                submission_type="code",
+                payload={"language": "python", "code": "def two_sum(nums, target): return [0, 1]"},
+            ),
+        )
+
+    assert repo.submissions == {}
+    assert repo.assignments[assignment.assignment_id]["attempts_count"] == 0
 
 
 def test_code_and_sql_async_polling_lifecycle_idempotency_and_isolation(monkeypatch: pytest.MonkeyPatch) -> None:

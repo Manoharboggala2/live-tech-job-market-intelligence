@@ -389,7 +389,7 @@ WITH mission_seed(
         '["Return false immediately when lengths differ","Decrement counts while scanning the second string"]'::jsonb,
         '["https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map"]'::jsonb,
         '["O(n) time","No sorting-based O(n log n) shortcut","Handles empty and single-char inputs"]'::jsonb,
-        'deferred_sandbox', '{"language":"javascript","test_suite":"valid_anagram_v1"}'::jsonb, FALSE
+        'deferred_sandbox', '{"language":"javascript","function_name":"isAnagram","test_suite":"valid_anagram_v1","pass_score":100,"hidden_tests":[{"id":"t1","input":{"s":"anagram","t":"nagaram"},"expected":true},{"id":"t2","input":{"s":"rat","t":"car"},"expected":false},{"id":"t3","input":{"s":"","t":""},"expected":true},{"id":"t4","input":{"s":"a","t":"a"},"expected":true},{"id":"t5","input":{"s":"a","t":"b"},"expected":false}]}'::jsonb, FALSE
     ),
     (
         'dsa-java-two-pointers-palindrome', 'programming-dsa', 'java',

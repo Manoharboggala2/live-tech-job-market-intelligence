@@ -157,3 +157,21 @@ def test_migration_010_sql_syntax_sanity_and_safety() -> None:
             depth -= 1
             assert depth >= 0, "Unexpected closing parenthesis in SQL"
     assert depth == 0, f"Unclosed parentheses in SQL: depth={depth}"
+
+
+def test_valid_anagram_mission_seeds_and_updates_five_hidden_cases() -> None:
+    migration_010 = _read_migration()
+    migration_012_path = MIGRATION_PATH.with_name("012_add_valid_anagram_hidden_tests.sql")
+    migration_012 = migration_012_path.read_text(encoding="utf-8")
+
+    assert "'function_name':'isAnagram'" in migration_010 or '"function_name":"isAnagram"' in migration_010
+    assert "WHERE slug = 'dsa-js-valid-anagram'" in migration_012
+    assert migration_012.count("'id', 't") == 5
+    for pair in (
+        "'s', 'anagram', 't', 'nagaram'",
+        "'s', 'rat', 't', 'car'",
+        "'s', '', 't', ''",
+        "'s', 'a', 't', 'a'",
+        "'s', 'a', 't', 'b'",
+    ):
+        assert pair in migration_012

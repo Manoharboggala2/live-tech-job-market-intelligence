@@ -23,6 +23,20 @@ class InvalidSubmissionPayloadError(ValueError):
     """Raised when a user submission payload fails validation."""
 
 
+def has_valid_code_test_cases(config: dict[str, Any]) -> bool:
+    test_cases = config.get("hidden_tests")
+    return bool(
+        isinstance(test_cases, list)
+        and test_cases
+        and all(
+            isinstance(test_case, dict)
+            and "input" in test_case
+            and "expected" in test_case
+            for test_case in test_cases
+        )
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationOutcome:
     evaluation_status: EvaluationStatus
@@ -277,6 +291,20 @@ class DeferredSandboxEvaluator:
         if not config.get("language") and not config.get("dialect"):
             raise InvalidEvaluationConfigError(
                 "Deferred sandbox config requires 'language' or 'dialect'."
+            )
+        if config.get("language") and not has_valid_code_test_cases(config):
+            raise InvalidEvaluationConfigError(
+                "Code mission evaluation_config requires non-empty 'hidden_tests' "
+                "with 'input' and 'expected' values."
+            )
+        function_name = config.get("function_name")
+        if function_name is not None and (
+            not isinstance(function_name, str)
+            or not function_name.isidentifier()
+            or function_name.startswith("_")
+        ):
+            raise InvalidEvaluationConfigError(
+                "Deferred sandbox 'function_name' must be a public identifier."
             )
 
     def evaluate(
