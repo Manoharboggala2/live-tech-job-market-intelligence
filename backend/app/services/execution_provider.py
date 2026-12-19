@@ -59,6 +59,7 @@ class CodeExecutionRequest:
     test_cases: list[dict[str, Any]]
     limits: ResourceLimits = field(default_factory=ResourceLimits)
     idempotency_key: str | None = None
+    entry_point: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,8 +353,14 @@ class MockExecutionProvider:
                 status="infrastructure_error",
                 error_detail="Sandbox container failed to start.",
             )
+        elif not req.test_cases:
+            terminal = ExecutionResult(
+                job_id=job_id,
+                provider=self.provider_name,
+                status="failed",
+            )
         elif "wrong_answer" in lower:
-            n = max(1, len(req.test_cases))
+            n = len(req.test_cases)
             terminal = ExecutionResult(
                 job_id=job_id,
                 provider=self.provider_name,
@@ -368,7 +375,7 @@ class MockExecutionProvider:
                 ],
             )
         else:
-            n = max(1, len(req.test_cases))
+            n = len(req.test_cases)
             terminal = ExecutionResult(
                 job_id=job_id,
                 provider=self.provider_name,
@@ -460,6 +467,7 @@ def _build_sandboxapi_code(
     language: ExecutionLanguage,
     source_code: str,
     test_cases: list[dict[str, Any]],
+    entry_point: str | None = None,
 ) -> str:
     """Wrap learner code with a self-contained deterministic test harness when test cases exist."""
     if not test_cases:
@@ -508,15 +516,21 @@ def _build_sandboxapi_code(
         )
 
     if language == "javascript":
+        entry_point_return = (
+            f"; return typeof {entry_point} === 'function' ? {entry_point} : null;"
+            if entry_point
+            else ""
+        )
         return (
             f"const _CASES = {cases_json};\n"
             f"const _SRC = {json.dumps(source_code)};\n"
             "const _realWrite = process.stdout.write.bind(process.stdout);\n"
             "process.stdout.write = () => true;\n"
             "let _mod = { exports: {} };\n"
+            "let _entryPoint = null;\n"
             "try {\n"
-            "  const _fnWrap = new Function('module', 'exports', _SRC);\n"
-            "  _fnWrap(_mod, _mod.exports);\n"
+            f"  const _fnWrap = new Function('module', 'exports', _SRC + {json.dumps(entry_point_return)});\n"
+            "  _entryPoint = _fnWrap(_mod, _mod.exports);\n"
             "} catch (err) {\n"
             "  process.stdout.write = _realWrite;\n"
             "  console.log(JSON.stringify({ compile_error: err.name + ': ' + err.message }));\n"
@@ -524,7 +538,7 @@ def _build_sandboxapi_code(
             "}\n"
             "const _fn = typeof _mod.exports === 'function'\n"
             "  ? _mod.exports\n"
-            "  : Object.values(_mod.exports).find((v) => typeof v === 'function');\n"
+            "  : Object.values(_mod.exports).find((v) => typeof v === 'function') || _entryPoint;\n"
             "if (!_fn) {\n"
             "  process.stdout.write = _realWrite;\n"
             "  console.log(JSON.stringify({ runtime_error: 'No exported solution function found.' }));\n"
@@ -729,6 +743,7 @@ class SandboxApiProvider:
             language=req.language,
             source_code=req.source_code,
             test_cases=req.test_cases,
+            entry_point=req.entry_point,
         )
         payload = {
             "language": self._LANGUAGE_MAP[req.language],

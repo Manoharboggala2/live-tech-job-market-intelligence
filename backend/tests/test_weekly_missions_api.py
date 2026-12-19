@@ -202,7 +202,13 @@ class _InMemoryWeeklyMissionsRepo:
                 "resources": ["https://docs.python.org/3/"],
                 "acceptance_criteria": ["O(n) solution"],
                 "evaluation_mode": "deferred_sandbox",
-                "evaluation_config": {"language": "python", "test_suite": "two_sum_v1"},
+                "evaluation_config": {
+                    "language": "python",
+                    "test_suite": "two_sum_v1",
+                    "hidden_tests": [
+                        {"id": "t1", "input": {"nums": [2, 7], "target": 9}, "expected": [0, 1]},
+                    ],
+                },
                 "is_weekly_project": False,
             },
             {
@@ -965,7 +971,10 @@ def test_evaluators_quiz_rubric_self_report_and_deferred_sandbox() -> None:
     sandbox = DeferredSandboxEvaluator()
     sb_out = sandbox.evaluate(
         payload={"code": "def two_sum(nums, target): return (0, 1)"},
-        config={"language": "python"},
+        config={
+            "language": "python",
+            "hidden_tests": [{"input": {"nums": [2, 7], "target": 9}, "expected": [0, 1]}],
+        },
     )
     assert sb_out.evaluation_status == "pending"
     assert sb_out.assignment_status == "submitted"

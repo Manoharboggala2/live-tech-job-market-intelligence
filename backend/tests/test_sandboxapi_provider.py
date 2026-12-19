@@ -22,6 +22,7 @@ from app.services.execution_provider import (
     SandboxApiProvider,
     SandboxProviderUnavailableError,
     SqlExecutionRequest,
+    _build_sandboxapi_code,
     build_execution_provider,
 )
 from app.services.quota_guard import GlobalQuotaGuard
@@ -144,6 +145,26 @@ def test_sandboxapi_python_js_java_success_and_evidence_via_service(monkeypatch:
         assert all(c["headers"]["Authorization"] == "Bearer test-sbapi-secret" for c in calls)
 
     asyncio.run(_run())
+
+
+def test_sandboxapi_javascript_harness_calls_named_function_and_compares_expected_output() -> None:
+    cases = [
+        {"input": {"s": "anagram", "t": "nagaram"}, "expected": True},
+        {"input": {"s": "rat", "t": "car"}, "expected": False},
+    ]
+    wrapped = _build_sandboxapi_code(
+        language="javascript",
+        source_code="function isAnagram(s, t) { return s.length === t.length; }",
+        test_cases=cases,
+        entry_point="isAnagram",
+    )
+
+    assert "_SRC = \"function isAnagram" in wrapped
+    assert "typeof isAnagram === 'function' ? isAnagram : null" in wrapped
+    assert "const actual = _fn(...args);" in wrapped
+    assert "JSON.stringify(actual) === JSON.stringify(tc.expected)" in wrapped
+    assert '"s": "anagram"' in wrapped
+    assert '"expected": true' in wrapped
 
 
 def test_sandboxapi_runtime_error_java_compile_error_timeout_and_output_truncation(monkeypatch: pytest.MonkeyPatch) -> None:

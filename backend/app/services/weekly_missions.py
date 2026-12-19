@@ -550,6 +550,11 @@ class WeeklyMissionsService:
                             test_cases=list(config.get("hidden_tests") or []),
                             limits=limits,
                             idempotency_key=worker_idem_key,
+                            entry_point=(
+                                str(config["function_name"])
+                                if config.get("function_name")
+                                else None
+                            ),
                         )
                     )
             except SandboxProviderUnavailableError as exc:
